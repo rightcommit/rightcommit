@@ -3,6 +3,27 @@
 What changed in each version of rightcommit. Releases are also listed on
 [GitHub](https://github.com/rightcommit/rightcommit/releases).
 
+## [1.10.8] - 2026-12-10
+
+### Fixed
+
+- Agent nodes that run Pi show the name of their Pi provider again, instead of
+  "Pi ([object Object])" (#41).
+- The English interface texts no longer carry 24 entries written twice, six of them with
+  different translations; every label stays as it was.
+- New tests catch two scripts of the same page declaring the same global name, and an object
+  literal writing the same key twice: the browser accepts both without a warning.
+
+### Security
+
+- The `serde_json` crate is updated to 1.0.157, which fixes a stack overflow and a skipped
+  validation when reading raw JSON values, and an invalid error message for boolean map keys
+  ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649),
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650),
+  [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659)).
+- `serde` 1.0.230 and `pin-project-lite` 0.2.19 replace versions that were yanked from
+  crates.io.
+
 ## [1.10.7] - 2026-11-28
 
 ### Changed

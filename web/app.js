@@ -1495,12 +1495,12 @@ function supervisorPiProvider(runtime){
 // Personal settings when a run starts. The provider the model was chosen for is recorded with it
 // (model_provider) and compared, as the server does at run start: an ID like vendor/model is not
 // proof of OpenRouter, since Groq, Together and Hugging Face name models that way too.
-function piProviderLabel(id){return 'Pi ('+((app.settings?.pi_providers||[]).find(p=>p.id===id)?.label||id)+')'}
+function piRuntimeLabel(id){return 'Pi ('+((app.settings?.pi_providers||[]).find(p=>p.id===id)?.label||id)+')'}
 function supervisorModelMismatch(p){
   if(!p||p.mode==='interactive'||!String(p.model||'').trim()||!p.model_provider)return null;
   const runtime=p.runtime||app.settings?.default_runtime,provider=supervisorPiProvider(p.runtime);
   if(runtime==='pi'&&provider===p.model_provider)return null;
-  return {model:p.model,chosen:piProviderLabel(p.model_provider),current:runtime==='pi'?piProviderLabel(provider):({codex:'Codex',claude:'Claude Code'})[runtime]||runtime};
+  return {model:p.model,chosen:piRuntimeLabel(p.model_provider),current:runtime==='pi'?piRuntimeLabel(provider):({codex:'Codex',claude:'Claude Code'})[runtime]||runtime};
 }
 // Typing or picking a supervisor model records the provider it is chosen for: the personal Pi
 // provider when the supervisor runs Pi, none otherwise.

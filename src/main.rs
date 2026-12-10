@@ -53,6 +53,8 @@ mod supervision;
 #[cfg(test)]
 mod tests;
 mod twg;
+#[cfg(test)]
+mod web_checks;
 mod update_check;
 
 use std::{
