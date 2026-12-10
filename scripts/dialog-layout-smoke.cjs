@@ -22,7 +22,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const short=await page.locator('.node-tool-label').evaluate(el=>({width:el.offsetWidth,color:getComputedStyle(el).backgroundColor}));
   assert.equal(short.width,88);assert.equal(short.color,'rgb(224, 242, 231)');
   const long='mcp__filesystem__search_project_documents_and_references';
-  await page.evaluate(name=>showTool(name,2),long);await page.waitForTimeout(300);
+  // Wait for the previous name to slide out rather than for a fixed time: under load the 250 ms
+  // animation can end later.
+  await page.evaluate(name=>showTool(name,2),long);await page.locator('.node-tool-previous').waitFor({state:'detached',timeout:5000});
   assert.equal(await page.locator('.node-tool-label').evaluate(el=>el.offsetWidth),140);
   assert.equal(await page.locator('.node-tool-label').getAttribute('data-tip'),long);
   assert(await page.locator('.node-tool-label>span').evaluate(el=>el.scrollWidth>el.clientWidth));
