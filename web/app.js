@@ -629,19 +629,32 @@ function bindComments(){
   if(!app.run)commentResizeObserver.observe(card);
  }
 }
-// Tool labels follow execution events; only a new start animates the next name.
-const nodeToolLabels={run:null,latest:new Map(),seen:0};
+// Tool labels follow execution events; only a new name animates. A node shows its most recently
+// started tool that is still running: tools run in parallel (Pi runs the calls of one message
+// together), so a quick tool can end while an earlier, slower one goes on. When none is running,
+// the last started tool stays until the next one starts.
+const nodeToolLabels={run:null,latest:new Map(),running:new Map(),seen:0};
 function syncNodeToolLabels(){
  const run=app.run;
- if(nodeToolLabels.run!==run?.id){nodeToolLabels.run=run?.id;nodeToolLabels.latest.clear();nodeToolLabels.seen=0}
+ if(nodeToolLabels.run!==run?.id){nodeToolLabels.run=run?.id;nodeToolLabels.latest.clear();nodeToolLabels.running.clear();nodeToolLabels.seen=0}
  const events=[...(activityLog.runs.get(run?.id)?.events.values()||[])].sort((a,b)=>a.seq-b.seq);
  for(const event of events){
   if(event.seq<=nodeToolLabels.seen)continue;
   nodeToolLabels.seen=event.seq;
-  if(event.kind==='activity'){const data=activityData(event);if(data?.phase==='start'&&data.tool)nodeToolLabels.latest.set(event.node,{name:data.tool,seq:event.seq})}
+  if(event.kind==='activity'){
+   const data=activityData(event);
+   if(data?.phase==='start'&&data.tool){
+    const tool={name:data.tool,seq:event.seq},running=nodeToolLabels.running.get(event.node)||new Map();
+    running.delete(data.id);running.set(data.id,tool);nodeToolLabels.running.set(event.node,running);nodeToolLabels.latest.set(event.node,tool);
+   }else if(['end','error'].includes(data?.phase)){
+    const running=nodeToolLabels.running.get(event.node);running?.delete(data.id);
+    const still=[...(running?.values()||[])].at(-1);if(still)nodeToolLabels.latest.set(event.node,still);
+   }
+  }
+  if(event.kind==='agent_turn')nodeToolLabels.running.delete(event.node);
   if(event.kind==='state'){
-   if(!['running','starting','waiting_child'].includes(event.text))nodeToolLabels.latest.clear();
-   else if(event.node)nodeToolLabels.latest.delete(event.node);
+   if(!['running','starting','waiting_child'].includes(event.text)){nodeToolLabels.latest.clear();nodeToolLabels.running.clear()}
+   else if(event.node){nodeToolLabels.latest.delete(event.node);nodeToolLabels.running.delete(event.node)}
   }
  }
  const active=run&&['running','starting','waiting_child'].includes(run.status);

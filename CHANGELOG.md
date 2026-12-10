@@ -3,6 +3,17 @@
 What changed in each version of rightcommit. Releases are also listed on
 [GitHub](https://github.com/rightcommit/rightcommit/releases).
 
+## [1.10.9] - 2026-12-10
+
+### Fixed
+
+- The tool label above a running Task names a tool that is still running. When Pi runs two
+  tools of one message together and the second ends first (for example `web_fetch`, then
+  `ls`), the label goes back to the one still running instead of keeping the finished one,
+  also when the Task runs again after a Review (#42).
+- Pi tool calls without an id, as some OpenAI-compatible servers send them, are no longer
+  dropped from the Activity log and the tool label when a message asks for more than one tool.
+
 ## [1.10.8] - 2026-12-10
 
 ### Fixed
