@@ -294,7 +294,7 @@ fn scan(
         }
         let name = p.file_name().unwrap_or_default().to_string_lossy();
         if p != source
-            && (crate::project_tree::omitted(p.file_name().unwrap_or_default(), m.is_file())
+            && (crate::project_tree::omitted_entry(&p, m.file_type())
                 || crate::source_access::internal_dir(&name)
                 || (!cfg.hidden && name.starts_with('.')))
         {

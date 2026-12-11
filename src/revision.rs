@@ -162,7 +162,7 @@ fn workspace_snapshot(r: &Run) -> Result<(String, Vec<String>)> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let meta = std::fs::symlink_metadata(entry.path())?;
             // Like the copy: dependency folders such as .venv hold links and are recreated by runs.
-            if crate::project_tree::omitted(&entry.file_name(), meta.is_file()) { continue; }
+            if crate::project_tree::omitted_entry(&entry.path(), meta.file_type()) { continue; }
             ensure!(!meta.is_symlink(), "Link simbolico non supportato: {name}");
             let path = format!("{prefix}{name}");
             let copy_path = format!("{copy_prefix}{name}");

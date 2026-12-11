@@ -1864,7 +1864,8 @@ pub fn parse_result(text: &str) -> Result<AgentResult> {
     Ok(result)
 }
 
-// The copy leaves out `.git`, `target` and the dependency folders: see `project_tree::omitted`.
+// The copy leaves out `.git`, `target` and the dependency folders, virtual environments with any
+// name included: see `project_tree::omitted_entry`.
 // Only /sources folder copies have a per-file limit. Snapshots and examples
 // must not discard large files (including files originating in remote repos).
 pub fn copy_source_tree(src: &Path, dst: &Path, limit: u64) -> Result<()> {
@@ -1888,10 +1889,10 @@ pub fn source_tree_info(src: &Path, limit: Option<u64>) -> Result<(u64, Option<S
     let mut copy_error = None;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        if crate::project_tree::omitted(&entry.file_name(), entry.file_type()?.is_file()) {
+        let path = entry.path();
+        if crate::project_tree::omitted_entry(&path, entry.file_type()?) {
             continue;
         }
-        let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)?;
         ensure!(!metadata.is_symlink(), "Symlink non ammesso nel Source: {}", path.display());
         if metadata.is_dir() {
@@ -1939,10 +1940,10 @@ fn copy_tree_inner(src: &Path, dst: &Path, max_file_bytes: Option<u64>) -> Resul
     for e in std::fs::read_dir(src)? {
         let e = e?;
         let name = e.file_name();
-        if crate::project_tree::omitted(&name, e.file_type()?.is_file()) {
+        let p = e.path();
+        if crate::project_tree::omitted_entry(&p, e.file_type()?) {
             continue;
         }
-        let p = e.path();
         let metadata = std::fs::symlink_metadata(&p)?;
         ensure!(
             !metadata.is_symlink(),
@@ -1998,7 +1999,7 @@ pub(crate) fn workspace_fingerprint(root: &Path) -> Result<String> {
             let name = entry.file_name();
             let meta = std::fs::symlink_metadata(&path)?;
             // What the copy leaves out, and rightcommit's own folders (whatever their type).
-            if crate::project_tree::omitted(&name, meta.is_file())
+            if crate::project_tree::omitted_entry(&path, meta.file_type())
                 || crate::source_access::internal_dir(&name.to_string_lossy())
             {
                 continue;

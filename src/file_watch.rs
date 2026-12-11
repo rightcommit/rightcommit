@@ -34,11 +34,7 @@ impl Monitor {
                     for path in event.paths {
                         // Inside a root, .git and dependency folders (npm or pip installs make
                         // thousands of events) are never artifacts.
-                        let inside = watched.iter().find_map(|root| path.strip_prefix(root).ok()).unwrap_or(&path);
-                        let folders = inside.parent().unwrap_or(std::path::Path::new(""));
-                        if !inside.components().any(|c| c.as_os_str() == ".git")
-                            && !folders.components().any(|c| crate::project_tree::dependency_dir(c.as_os_str(), false))
-                        {
+                        if !in_dependency_folder(&watched, &path) {
                             changes.paths.insert(path);
                         }
                     }
@@ -69,6 +65,30 @@ impl Monitor {
     }
 }
 
+/// Whether a changed path lies in `.git` or in a dependency folder below its watched root: a
+/// folder named in `DEPENDENCY_DIRS`, or a Python virtual environment with any name. The folders
+/// between the root and the path are checked from the top, so a path deep in a virtual environment
+/// costs one `symlink_metadata` per folder above it and one for the environment, and nothing is
+/// cached that could go stale. Dropping an event only skips an early invalidation: the inventory
+/// compares file metadata anyway, and it never captures these folders.
+fn in_dependency_folder(roots: &[PathBuf], path: &std::path::Path) -> bool {
+    let (root, inside) = roots.iter().find_map(|root| Some((Some(root), path.strip_prefix(root).ok()?))).unwrap_or((None, path));
+    if inside.components().any(|c| c.as_os_str() == ".git") {
+        return true;
+    }
+    let folders = inside.parent().unwrap_or(std::path::Path::new(""));
+    if folders.components().any(|c| crate::project_tree::dependency_dir(c.as_os_str(), false)) {
+        return true;
+    }
+    // Notifications never come through links, so every folder here was a real one.
+    let Some(root) = root else { return false };
+    let mut folder = root.clone();
+    folders.components().any(|c| {
+        folder.push(c);
+        crate::project_tree::python_venv(&folder)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +111,25 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn events_inside_a_virtual_environment_with_any_name_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = [root.clone()];
+        let deep = root.join("test_local_llm/.venv-pdf/lib/python3.15/site-packages/x.py");
+        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        std::fs::write(&deep, "x = 1\n").unwrap();
+        // Without pyvenv.cfg it is an ordinary folder.
+        assert!(!in_dependency_folder(&roots, &deep));
+        std::fs::write(root.join("test_local_llm/.venv-pdf/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        assert!(in_dependency_folder(&roots, &deep));
+        // The folder itself and its siblings are not inside it.
+        assert!(!in_dependency_folder(&roots, &root.join("test_local_llm/.venv-pdf")));
+        assert!(!in_dependency_folder(&roots, &root.join("test_local_llm/app.py")));
+        // The names and .git keep their rules.
+        assert!(in_dependency_folder(&roots, &root.join("web/node_modules/pkg/index.js")));
+        assert!(in_dependency_folder(&roots, &root.join(".git/index")));
     }
 }

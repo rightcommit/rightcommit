@@ -12,8 +12,9 @@
 //! that was shown: the commit checks it again just before committing.
 //!
 //! Untracked files inside the dependency and cache folders of `project_tree::DEPENDENCY_DIRS`
-//! (`.venv`, `node_modules`, …) are never part of the run's changes, in the preview or the
-//! commit, and before staging the commit lists those folders in the repository's
+//! (`.venv`, `node_modules`, …) and inside Python virtual environments with any other name
+//! (`.venv-pdf`, found by their `pyvenv.cfg`) are never part of the run's changes, in the preview
+//! or the commit, and before staging the commit lists those folders in the repository's
 //! `.git/info/exclude`. Files git already tracks in them are committed as any other file.
 use crate::{App, agents, model::Run};
 use anyhow::{Context, Result, bail, ensure};
@@ -149,7 +150,8 @@ async fn location(app: &App, uid: i64, workspace: &Path) -> Result<(PathBuf, Pat
     Ok((top, if scope.as_os_str().is_empty() { ".".into() } else { scope }))
 }
 
-async fn status(app: &App, uid: i64, root: &Path, scope: &Path) -> Result<Vec<Change>> {
+/// `venvs` as `python_venvs` finds them: untracked files inside them are left out.
+async fn status(app: &App, uid: i64, root: &Path, scope: &Path, venvs: &[Vec<u8>]) -> Result<Vec<Change>> {
     // Literal pathspecs: a folder name such as `*` or `:(top)` must not widen the scope.
     let out = git(app, uid, root, &[
         os(b"--literal-pathspecs"), os(b"status"), os(b"--porcelain=v2"), os(b"-z"),
@@ -185,7 +187,7 @@ async fn status(app: &App, uid: i64, root: &Path, scope: &Path) -> Result<Vec<Ch
             b'?' => {
                 let path = record.get(2..).context("Stato Git non riconosciuto")?;
                 // As `.git/info/exclude` leaves them out once the commit has written it.
-                if dependency(path) {
+                if dependency(path, venvs) {
                     continue;
                 }
                 // With every untracked file listed, a directory is a nested repository.
@@ -199,23 +201,76 @@ async fn status(app: &App, uid: i64, root: &Path, scope: &Path) -> Result<Vec<Ch
 }
 
 /// A path git lists inside a dependency or cache folder at any depth: one of its parent folders
-/// is named in `project_tree::DEPENDENCY_DIRS`. A nested repository is listed as a folder with a
-/// trailing slash, so `node_modules/` counts as well. Git does not enter links, so every parent
-/// is a real folder, as the `name/` lines of `.git/info/exclude` require.
-fn dependency(path: &[u8]) -> bool {
+/// is named in `project_tree::DEPENDENCY_DIRS`, or it lies in one of the virtual environments
+/// `venvs` (`python_venvs`). A nested repository is listed as a folder with a trailing slash, so
+/// `node_modules/` counts as well. Git does not enter links, so every parent is a real folder, as
+/// the `name/` lines of `.git/info/exclude` require.
+fn dependency(path: &[u8], venvs: &[Vec<u8>]) -> bool {
     let mut parents: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
     // The entry's own name, or the empty name after a folder's slash.
     parents.pop();
     parents.iter().any(|name| crate::project_tree::dependency_dir(os(name), false))
+        || venvs.iter().any(|venv| path.starts_with(venv))
+}
+
+/// The Python virtual environments below `scope` in the repository at `root` that no name in
+/// `project_tree::DEPENDENCY_DIRS` already covers, such as `tools/.venv-pdf`: real folders that
+/// hold a regular `pyvenv.cfg` (`project_tree::python_venv`). Each is a path from the repository
+/// root ending with a slash, as git lists paths. The walk enters no link, `.git`, `target`,
+/// dependency folder or virtual environment, and skips folders it cannot read.
+fn python_venvs(root: &Path, scope: &Path) -> Vec<Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, found: &mut Vec<Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || crate::project_tree::omitted(&entry.file_name(), false) {
+                continue;
+            }
+            if !crate::project_tree::python_venv(&path) {
+                walk(root, &path, found);
+            } else if let Ok(relative) = path.strip_prefix(root) {
+                let mut relative = relative.as_os_str().as_bytes().to_vec();
+                relative.push(b'/');
+                found.push(relative);
+            }
+        }
+    }
+    let mut found = vec![];
+    walk(root, &root.join(scope), &mut found);
+    found.sort();
+    found
+}
+async fn venvs(root: &Path, scope: &Path) -> Result<Vec<Vec<u8>>> {
+    let (root, scope) = (root.to_path_buf(), scope.to_path_buf());
+    crate::artifacts::blocking(move || Ok(python_venvs(&root, &scope))).await
+}
+
+/// The `.git/info/exclude` line for a virtual environment found by `python_venvs`: anchored at
+/// the repository root, with git's pattern characters escaped. The trailing slash keeps trailing
+/// spaces from being trimmed. `None` for a name with a line break, which no line can hold; its
+/// files are still left out of the commit by `dependency`.
+fn venv_line(venv: &[u8]) -> Option<Vec<u8>> {
+    if venv.contains(&b'\n') || venv.contains(&b'\r') {
+        return None;
+    }
+    let mut line = vec![b'/'];
+    for byte in venv {
+        if b"*?[\\".contains(byte) {
+            line.push(b'\\');
+        }
+        line.push(*byte);
+    }
+    Some(line)
 }
 
 /// Lists every `project_tree::DEPENDENCY_DIRS` folder in the repository's `.git/info/exclude`,
 /// so neither this commit nor a later `git add --all` takes the `.venv` or `node_modules` a run
-/// created. Only missing lines are added and the rest of the file is kept; `.gitignore` is not
-/// touched. Git names the file, which in a linked worktree is the main repository's one. The
-/// file is written by a shell run as the user, like git: the repository is the user's, and the
-/// server must not follow a link the user placed there.
-pub(crate) async fn exclude_dependency_dirs(app: &App, uid: i64, root: &Path) -> Result<()> {
+/// created, and each of the virtual environments `venvs` (`python_venvs`) as an anchored line such
+/// as `/tools/.venv-pdf/`. Only missing lines are added and the rest of the file is kept;
+/// `.gitignore` is not touched. Git names the file, which in a linked worktree is the main
+/// repository's one. The file is written by a shell run as the user, like git: the repository is
+/// the user's, and the server must not follow a link the user placed there.
+pub(crate) async fn exclude_dependency_dirs(app: &App, uid: i64, root: &Path, venvs: &[Vec<u8>]) -> Result<()> {
     let out = agents::git_bytes(app, uid, root, &[os(b"rev-parse"), os(b"--git-path"), os(b"info/exclude")], 30).await?;
     // Always a path with a folder, `.git/info/exclude` or an absolute one.
     let file = out.strip_suffix(b"\n").unwrap_or(&out).to_vec();
@@ -230,11 +285,12 @@ done
 [ -n "$missing" ] || exit 0
 if [ -s "$file" ] && [ -n "$(tail -c 1 -- "$file")" ]; then printf '\n' >> "$file" || exit 1; fi
 printf '%s' "$missing" >> "$file""#;
-    let lines: Vec<String> = std::iter::once(EXCLUDE_HEADER.to_owned())
-        .chain(crate::project_tree::DEPENDENCY_DIRS.iter().map(|name| format!("{name}/")))
+    let lines: Vec<Vec<u8>> = std::iter::once(EXCLUDE_HEADER.as_bytes().to_vec())
+        .chain(crate::project_tree::DEPENDENCY_DIRS.iter().map(|name| format!("{name}/").into_bytes()))
+        .chain(venvs.iter().filter_map(|venv| venv_line(venv)))
         .collect();
     let mut args = vec![OsStr::new("-c"), OsStr::new(SCRIPT), OsStr::new("sh"), os(&file)];
-    args.extend(lines.iter().map(OsStr::new));
+    args.extend(lines.iter().map(|line| os(line)));
     agents::program_bytes(app, uid, "sh", root, &args, 30).await?;
     Ok(())
 }
@@ -285,7 +341,8 @@ fn fingerprint(root: &Path, path: &[u8], index: &str) -> String {
 /// the workspace is not in a Git repository: there is nothing a local commit could carry.
 pub(crate) async fn start(app: &App, uid: i64, workspace: &Path) -> Result<Option<String>> {
     let Ok((root, scope)) = location(app, uid, workspace).await else { return Ok(None) };
-    let changes = status(app, uid, &root, &scope).await?;
+    let venvs = venvs(&root, &scope).await?;
+    let changes = status(app, uid, &root, &scope, &venvs).await?;
     let paths = crate::artifacts::blocking(move || {
         Ok(changes.iter().map(|c| (hex::encode(&c.path), fingerprint(&root, &c.path, &c.index))).collect::<BTreeMap<_, _>>())
     }).await?;
@@ -311,6 +368,8 @@ fn copied(app: &App, uid: i64, workspace: &Path) -> bool {
 /// is found here, so the preview stops with the same message the commit would.
 struct Plan {
     root: PathBuf,
+    /// The virtual environments `python_venvs` found, for `.git/info/exclude`.
+    venvs: Vec<Vec<u8>>,
     run: Vec<Vec<u8>>,
     kept: Vec<Vec<u8>>,
     head: Option<String>,
@@ -331,16 +390,17 @@ async fn plan(app: &App, uid: i64, r: &Run) -> Result<Plan> {
         None => bail!("Commit locale fermato: lo stato Git del workspace all’avvio della run non è registrato, quindi le modifiche della run non si distinguono da quelle già presenti. Fai il commit a mano oppure avvia una nuova run"),
     };
     let (root, scope) = location(app, uid, Path::new(&r.workspace)).await?;
-    let changes = status(app, uid, &root, &scope).await?;
+    let venvs = venvs(&root, &scope).await?;
+    let changes = status(app, uid, &root, &scope, &venvs).await?;
     let head = head(app, uid, &root).await?;
-    let (top, plan, start) = (root.clone(), recorded, head.clone());
+    let (top, plan, start, found) = (root.clone(), recorded, head.clone(), venvs.clone());
     let (run, kept, review, unsupported, digest) = crate::artifacts::blocking(move || {
         let current: BTreeMap<&[u8], &Change> = changes.iter().map(|c| (c.path.as_slice(), c)).collect();
         let (mut kept, mut review) = (vec![], vec![]);
         for (key, before) in &plan {
             let path = hex::decode(key)?;
             // Runs started by earlier versions recorded these too; they are not in the commit.
-            if before.starts_with("untracked|") && dependency(&path) {
+            if before.starts_with("untracked|") && dependency(&path, &found) {
                 continue;
             }
             let index = current.get(path.as_slice()).map_or("clean", |c| c.index.as_str());
@@ -372,18 +432,18 @@ async fn plan(app: &App, uid: i64, r: &Run) -> Result<Plan> {
         "Commit locale fermato: la run ha cambiato sottomoduli, repository Git annidati o file in conflitto, che il commit locale non gestisce: {}. Controllali e fai il commit a mano",
         shown(&unsupported)
     );
-    Ok(Plan { root, run, kept, head, digest })
+    Ok(Plan { root, venvs, run, kept, head, digest })
 }
 
 /// Commit the run's own changes and return the step's report. With an approved digest the
 /// commit happens only if the content is still the one approved; otherwise `None`.
 pub(crate) async fn commit(app: &App, uid: i64, r: &Run, approved: Option<&str>) -> Result<Option<String>> {
-    let Plan { root, run, kept, digest, .. } = plan(app, uid, r).await?;
+    let Plan { root, venvs, run, kept, digest, .. } = plan(app, uid, r).await?;
     if approved.is_some_and(|approved| approved != digest) {
         return Ok(None);
     }
     if !run.is_empty() {
-        exclude_dependency_dirs(app, uid, &root).await?;
+        exclude_dependency_dirs(app, uid, &root, &venvs).await?;
         // `--only` builds the commit from these paths alone; other staged entries stay staged.
         // `--force`: a file git tracks inside an ignored folder, such as one in node_modules,
         // is refused without it. Every path here is one git status listed, never an ignored one.
@@ -872,6 +932,46 @@ mod tests {
         crate::connectors::execute(&a, 1, &r, &commit).await.unwrap();
         assert_eq!(excluded(&ws), exclude);
         assert_eq!(committed(&ws), ["a.txt"]);
+    }
+
+    #[tokio::test]
+    async fn virtual_environments_with_any_name_stay_out_of_the_commit() {
+        let d = tempfile::tempdir().unwrap();
+        let a = crate::tests::app(d.path());
+        // The Source is a folder inside a larger repository: the lines are anchored at its root.
+        let (r, commit, ws) = project_at(&a, "direct", "project/app", &[("app/a.txt", "a\n")], |_| {}).await;
+        let venv = |dir: &str| {
+            write(&ws, &format!("{dir}/lib/python3.15/site-packages/x.py"), "x = 1\n");
+            write(&ws, &format!("{dir}/pyvenv.cfg"), "home = /usr/bin\n");
+            std::os::unix::fs::symlink("/usr/bin/python3", ws.join(dir).join("python3")).unwrap();
+        };
+        venv("test_local_llm/.venv-pdf");
+        // Git's pattern characters in a name are escaped.
+        venv("env[1]*");
+        // Outside the Source's folder: not the run's, not walked.
+        venv("../tools/.venv-x");
+        // Without pyvenv.cfg, or with a link in its place, a folder is ordinary content.
+        write(&ws, "notes/.venv-pdf/readme.md", "notes\n");
+        write(&ws, "fake/lib/python3.15/site-packages/y.py", "y = 1\n");
+        write(&ws, "real.cfg", "home = /usr/bin\n");
+        std::os::unix::fs::symlink("../real.cfg", ws.join("fake/pyvenv.cfg")).unwrap();
+        write(&ws, "a.txt", "run\n");
+        let out = crate::connectors::execute(&a, 1, &r, &commit).await.unwrap();
+        assert!(!out.summary.contains("venv-pdf/lib"), "{}", out.summary);
+        assert_eq!(committed(&ws), ["app/a.txt", "app/fake/lib/python3.15/site-packages/y.py", "app/fake/pyvenv.cfg",
+            "app/notes/.venv-pdf/readme.md", "app/real.cfg"]);
+        let exclude = excluded(&ws);
+        let listed: Vec<_> = exclude.lines().filter(|l| l.starts_with('/')).collect();
+        assert_eq!(listed, ["/app/env\\[1]\\*/","/app/test_local_llm/.venv-pdf/"], "{exclude}");
+        // Git applies them: nothing in the environments is left untracked and visible.
+        let others = git(ws.parent().unwrap(), &["ls-files", "--others", "--exclude-standard"]);
+        assert!(!others.lines().any(|l| l.starts_with("app/")), "{others}");
+        assert!(others.contains("tools/.venv-x"), "outside the Source, left as it was: {others}");
+        // A second commit adds no line twice.
+        write(&ws, "a.txt", "again\n");
+        crate::connectors::execute(&a, 1, &r, &commit).await.unwrap();
+        assert_eq!(excluded(&ws), exclude);
+        assert_eq!(committed(&ws), ["app/a.txt"]);
     }
 
     #[tokio::test]

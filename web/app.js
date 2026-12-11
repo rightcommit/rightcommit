@@ -502,7 +502,7 @@ function bindRevisionFileLists(plan){
 async function previewRevision(node=null){
  if(!app.editBase)return;try{await saveWorkflow()}catch(error){toast(error.message);return}const base=app.editBase.id,workflow=structuredClone(app.wf),version=++revisionRequest;
  try{
-  const p=await api('/runs/'+base+'/revision/preview',{workflow,node});p.artifacts=p.artifacts.filter(a=>!artifactIsCache(a));
+  const p=await api('/runs/'+base+'/revision/preview',{workflow,node});const venvs=artifactVenvFolders(p.artifacts);p.artifacts=p.artifacts.filter(a=>!artifactIsCache(a,venvs));
   if(version!==revisionRequest||app.editBase?.id!==base)return;
   const body=`<p class="note">${uiText('Continuerai nella stessa cartella del progetto, senza copie. La run precedente resta nella cronologia e gli artefatti già salvati restano immutabili. I file del progetto continueranno a cambiare con il nuovo lavoro.')}</p><label>${uiText('Riparti dal nodo')}<jui-select id="revision-node"><jui-option value="">${uiText('Automatico: primo passaggio da eseguire')}</jui-option>${p.candidates.map(n=>`<jui-option data-no-i18n value="${esc(n.id)}" ${node===n.id?'selected':''}>${esc(n.title)}</jui-option>`).join('')}</jui-select></label><p class="note">${p.restart?uiText('La ripartenza inizierà da')+' <strong data-no-i18n>'+esc(workflow.nodes.find(n=>n.id===p.restart)?.title||p.restart)+'</strong>':uiText('Tutti i passaggi del percorso sono già completati. Scegli un nodo precedente da rieseguire.')}</p><div class="revision-columns"><section><h3>${uiText('Risultati mantenuti')} (${p.kept.length})</h3>${revisionSteps(p.kept)}</section><section><h3>${uiText('Nodi da eseguire di nuovo')} (${p.rerun.length})</h3>${revisionSteps(p.rerun)}<p class="note">${uiText('I rami condizionali verranno seguiti secondo gli esiti della nuova run.')}</p></section></div>${p.removed.length?`<section><h3>${uiText('Nodi rimossi')} (${p.removed.length})</h3>${revisionSteps(p.removed)}</section>`:''}${revisionFileList('Versioni degli artefatti mantenute',p.artifacts.length,'artifacts')}${revisionFileList('File del progetto condiviso',p.workspace_files.length,'workspace')}<p class="note">${uiText('Le approvazioni dei passaggi da rieseguire e le autorizzazioni a operazioni esterne vanno richieste di nuovo. Le sessioni degli agenti e i contatori della nuova run ripartono da zero; i risultati mantenuti restano disponibili come contesto.')}</p><p id="revision-error" class="error" role="alert"></p>`;
   modal('Anteprima ripartenza',body,`<button type="button" data-action="close-dialog">${uiText('Torna alle modifiche')}</button><div class="spacer"></div><button type="button" class="primary" id="revision-confirm" ${p.restart?'':'disabled'}>${icon('play')}${uiText('Crea run e continua')}</button>`,true);
@@ -922,14 +922,40 @@ function artifactTime(a){return a.file?.modified||a.created*1000||0}
 function artifactDate(a){const time=artifactTime(a);return time?new Date(time).toLocaleString(nodoLocale(),{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'—'}
 function artifactRoot(a){return a.file?.root||(app.run?.context?.['direct-primary']?'/sources':'/data')}
 // Superset of project_tree::DEPENDENCY_DIRS (the server no longer captures them; older runs did).
+// Python virtual environments with other names, such as .venv-pdf, are found by their content:
+// see artifactVenvFolders.
 const artifactCacheDirectories=new Set(['.venv','venv','__pycache__','.pytest_cache','.tox','.nox','.mypy_cache','.ruff_cache','.ipynb_checkpoints','.hypothesis','node_modules','bower_components','.next','.nuxt','.svelte-kit','.turbo','.parcel-cache','.angular','.pnpm-store','.nyc_output','.sass-cache','.gradle','_build','.build','DerivedData','.dart_tool','.terraform','.stack-work','dist-newstyle','zig-cache','.zig-cache','zig-out','CMakeFiles','.ccls-cache','.cache','.direnv']);
-// Only folders: a file named like one of them is project content.
-function artifactIsCache(a){
- const parts=a.path.split(/[\\/]/),name=parts.at(-1);
- return parts.slice(0,-1).some(part=>artifactCacheDirectories.has(part))||/\.py[co]$/i.test(name)||['.DS_Store','Thumbs.db'].includes(name);
+function artifactParts(a){return a.path.split(/[\\/]/).filter(p=>p&&p!=='.')}
+// Index of the lib (Unix: lib/python3.x/site-packages) or Lib (Windows: Lib/site-packages) folder
+// of a Python virtual environment among the folders of a path, or -1.
+function artifactSitePackages(folders){
+ for(let i=0;i<folders.length;i++){
+  if(folders[i]==='lib'&&/^python\d/.test(folders[i+1]||'')&&folders[i+2]==='site-packages')return i;
+  if(folders[i]==='Lib'&&folders[i+1]==='site-packages')return i;
+ }
+ return -1;
+}
+// Folders that are Python virtual environments whatever their name, found in a run's artifacts:
+// those holding a pyvenv.cfg (project_tree::VENV_MARKER), as the server finds them now, and those
+// holding lib/python3.x/site-packages or Lib/site-packages. Each is the artifact root, the folder
+// and a slash. Never an artifact root itself: the server does not skip the folder it walks.
+function artifactVenvFolders(arts){
+ const venvs=new Set();
+ for(const a of arts){
+  const parts=artifactParts(a),folders=parts.slice(0,-1),end=parts.at(-1)==='pyvenv.cfg'?folders.length:artifactSitePackages(folders);
+  if(end>0)venvs.add(artifactRoot(a)+'/'+folders.slice(0,end).join('/')+'/');
+ }
+ return venvs;
+}
+// Only folders: a file named like one of them is project content. `venvs` from artifactVenvFolders.
+function artifactIsCache(a,venvs=new Set()){
+ const parts=artifactParts(a),name=parts.at(-1),folders=parts.slice(0,-1),path=artifactRoot(a)+'/'+parts.join('/');
+ return folders.some(part=>artifactCacheDirectories.has(part))||artifactSitePackages(folders)>=0||[...venvs].some(venv=>path.startsWith(venv))
+  ||/\.py[co]$/i.test(name)||['.DS_Store','Thumbs.db'].includes(name);
 }
 function latestArtifacts(arts){
- const latest=new Map();for(const a of arts){if(artifactIsCache(a))continue;const key=artifactKey(a),old=latest.get(key);if(!old||a.version>=old.version)latest.set(key,a)}
+ const venvs=artifactVenvFolders(arts),latest=new Map();
+ for(const a of arts){if(artifactIsCache(a,venvs))continue;const key=artifactKey(a),old=latest.get(key);if(!old||a.version>=old.version)latest.set(key,a)}
  return [...latest.values()];
 }
 function artifactFolderPath(a){return artifactRoot(a)+'/'+a.path.split(/[\\/]/).filter(p=>p&&p!=='.').join('/')}

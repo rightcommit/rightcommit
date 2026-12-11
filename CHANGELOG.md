@@ -3,6 +3,16 @@
 What changed in each version of rightcommit. Releases are also listed on
 [GitHub](https://github.com/rightcommit/rightcommit/releases).
 
+## [1.10.10] - 2026-12-11
+
+### Fixed
+
+- A Python virtual environment is a dependency folder whatever its name: a folder that holds a
+  `pyvenv.cfg`, such as `.venv-pdf` made by an agent, is treated like `.venv`. Its files no
+  longer fill the Artifacts view (environments captured by earlier runs are hidden as well), and
+  it is left out of run workspace copies, ZIP exports, RAG indexes and the Storage view. The
+  local commit lists it in `.git/info/exclude` and leaves its files out.
+
 ## [1.10.9] - 2026-12-10
 
 ### Fixed

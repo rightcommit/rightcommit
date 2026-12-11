@@ -207,25 +207,29 @@ fn resolve(base: &Path, s: &str) -> anyhow::Result<PathBuf> {
     Ok(p)
 }
 /// Entries Storage neither lists, measures nor opens by path, at any depth. Run workspaces hide
-/// `.git`, `target` and the dependency and cache folders (`project_tree::omitted`); /sources and
-/// examples hide only the dependency and cache folders (`project_tree::dependency_dir`), as their
-/// ZIP leaves them out, and show the user's own `.git` and `target`. A file with one of these names
-/// is shown. Uploads into such a folder in /sources are not refused.
-fn hidden(root: &str, name: &std::ffi::OsStr, is_file: bool) -> bool {
+/// `.git`, `target` and the dependency and cache folders (`project_tree::omitted_entry`); /sources
+/// and examples hide only the dependency and cache folders (`project_tree::dependency_entry`), as
+/// their ZIP leaves them out, and show the user's own `.git` and `target`. Both hide a Python
+/// virtual environment whatever its name. A file with one of these names is shown. Uploads into
+/// such a folder in /sources are not refused. `kind` does not follow links.
+fn hidden(root: &str, path: &Path, kind: std::fs::FileType) -> bool {
     if root == "workspaces" {
-        crate::project_tree::omitted(name, is_file)
+        crate::project_tree::omitted_entry(path, kind)
     } else {
-        crate::project_tree::dependency_dir(name, is_file)
+        crate::project_tree::dependency_entry(path, kind)
     }
 }
 /// Whether a component of `rest` under `base` is hidden. A component that does not exist yet
-/// counts as a folder.
+/// counts as a folder, by its name only.
 fn hidden_path(root: &str, base: &Path, rest: &str) -> bool {
     let mut cursor = base.to_path_buf();
     Path::new(rest).components().any(|c| {
         cursor.push(c);
-        let is_file = std::fs::symlink_metadata(&cursor).is_ok_and(|m| m.is_file());
-        hidden(root, c.as_os_str(), is_file)
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => hidden(root, &cursor, meta.file_type()),
+            Err(_) if root == "workspaces" => crate::project_tree::omitted(c.as_os_str(), false),
+            Err(_) => crate::project_tree::dependency_dir(c.as_os_str(), false),
+        }
     })
 }
 fn workspace_path(app: &App, uid: i64, path: &str) -> anyhow::Result<PathBuf> {
@@ -314,7 +318,7 @@ fn folder_bytes(path: &Path, root: &str) -> anyhow::Result<u64> {
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        if kind.is_symlink() || hidden(root, &entry.file_name(), kind.is_file()) {
+        if kind.is_symlink() || hidden(root, &entry.path(), kind) {
             continue;
         }
         total = total.saturating_add(folder_bytes(&entry.path(), root)?);
@@ -453,7 +457,7 @@ pub async fn list(
     for e in std::fs::read_dir(p)?.take(10001) {
         let e = e?;
         let m = e.path().symlink_metadata()?;
-        if m.file_type().is_symlink() || hidden(&q.root, &e.file_name(), m.is_file()) {
+        if m.file_type().is_symlink() || hidden(&q.root, &e.path(), m.file_type()) {
             continue;
         }
         entries.push(
@@ -598,18 +602,24 @@ pub async fn download(
     } else {
         storage_path(&app, u.id, &q)?
     };
-    // Dependency folders such as .venv hold links (bin/python3, lib64) that would stop the ZIP.
+    // Dependency folders such as .venv, and virtual environments with any name, hold links
+    // (bin/python3, lib64) that would stop the ZIP.
     let omit = if q.root == "workspaces" { crate::project_tree::export_rules() } else { crate::project_tree::source_export_rules() }.to_string();
     let bytes=tokio::task::spawn_blocking(move||->anyhow::Result<Vec<u8>>{
  let mut child=std::process::Command::new("python3").args(["-c",r#"
-import sys,os,zipfile,io
+import sys,os,stat,zipfile,io
 from pathlib import Path
 p=Path(sys.argv[1]); files=[]
-rules=__import__('json').loads(sys.argv[2]); any_type=set(rules.get('any',[])); folders=set(rules.get('folders',[]))
+rules=__import__('json').loads(sys.argv[2]); any_type=set(rules.get('any',[])); folders=set(rules.get('folders',[])); marker=rules.get('marker')
+def regular(f):
+ try: return stat.S_ISREG(os.lstat(f).st_mode)
+ except OSError: return False
 # A file named like a dependency folder is content; a link with that name is left out unread.
+# A real folder holding a regular marker file (pyvenv.cfg) is a virtual environment, whatever its name.
 def skip(parent,n):
  f=Path(parent)/n
- return n in any_type or (n in folders and (f.is_symlink() or not f.is_file()))
+ if n in any_type or (n in folders and (f.is_symlink() or not f.is_file())): return True
+ return bool(marker) and not f.is_symlink() and f.is_dir() and regular(f/marker)
 if p.is_dir():
  for parent,dirs,names in os.walk(p,followlinks=False):
   dirs[:]=sorted(d for d in dirs if not skip(parent,d))
@@ -934,6 +944,76 @@ mod tests {
         assert!(upload(State(app.clone()), user(), upload_query, Bytes::from_static(b"x")).await.is_ok());
         let guide = crate::manager::design_guide(&app, 1).unwrap();
         assert_eq!(guide["source_folders"], json!(["project"]));
+    }
+    #[tokio::test]
+    async fn virtual_environments_with_any_name_are_hidden_and_left_out_of_zips() {
+        use axum::response::IntoResponse;
+        let d = tempfile::tempdir().unwrap();
+        // The ZIP refuses a link anywhere above its files, and the macOS temp folder sits behind one.
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        let app = crate::tests::app(&base);
+        let user = || User { id: 1, email: String::new() };
+        let query = |root: &str, path: &str| Query(Location { root: root.into(), path: path.into(), directory: false });
+        let names = |listing: Value| listing["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let zipped = |bytes: &[u8]| {
+            let zip = base.join("export.zip");
+            std::fs::write(&zip, bytes).unwrap();
+            let out = std::process::Command::new("python3")
+                .args(["-c", "import sys,zipfile;print('\\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))"])
+                .arg(&zip).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        // An agent made one called .venv-pdf in a permanent Source, and one sits directly in /sources.
+        let fill = |root: &Path| {
+            std::fs::create_dir_all(root.join("test_local_llm")).unwrap();
+            std::fs::write(root.join("test_local_llm/app.py"), "print(1)\n").unwrap();
+            let venv = root.join("test_local_llm/.venv-pdf");
+            crate::source_access::tests::venv(&venv);
+            std::fs::create_dir_all(venv.join("lib/python3.15/site-packages")).unwrap();
+            std::fs::write(venv.join("lib/python3.15/site-packages/x.py"), "x = 1\n").unwrap();
+            // Without pyvenv.cfg a folder with the same name is content.
+            std::fs::create_dir_all(root.join("notes/.venv-pdf")).unwrap();
+            std::fs::write(root.join("notes/.venv-pdf/readme.md"), "notes\n").unwrap();
+        };
+        let source = app.sources.join("project");
+        fill(&source);
+        crate::source_access::tests::venv(&app.sources.join("env-tools"));
+        std::fs::create_dir_all(app.sources.join("plain")).unwrap();
+        let ls = |path: &'static str| list(State(app.clone()), user(), query("sources", path));
+        assert_eq!(names(ls("").await.unwrap().0), ["plain", "project"]);
+        let mut suggested: Vec<String> = serde_json::from_value(crate::manager::design_guide(&app, 1).unwrap()["source_folders"].clone()).unwrap();
+        suggested.sort();
+        assert_eq!(suggested, ["plain", "project"]);
+        assert_eq!(names(ls("project/test_local_llm").await.unwrap().0), ["app.py"]);
+        assert_eq!(names(ls("project/notes").await.unwrap().0), [".venv-pdf"]);
+        for path in ["project/test_local_llm/.venv-pdf", "project/test_local_llm/.venv-pdf/lib/python3.15/site-packages/x.py", "env-tools"] {
+            assert!(list(State(app.clone()), user(), query("sources", path)).await.is_err(), "{path}");
+            assert!(download(State(app.clone()), user(), query("sources", path)).await.is_err(), "{path}");
+            assert!(rag_source(&app, 1, "sources", path).is_err(), "{path}");
+        }
+        let sizes = entry_sizes(State(app.clone()), user(), query("sources", "project")).await.unwrap().0;
+        assert_eq!(sizes["sizes"]["test_local_llm"], "print(1)\n".len());
+        // The ZIP of the folder used to stop on the links inside it.
+        let response = download(State(app.clone()), user(), query("sources", "project")).await.unwrap().into_response();
+        let listed = zipped(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap());
+        assert!(listed.lines().any(|l| l == "project/test_local_llm/app.py"), "{listed}");
+        assert!(listed.lines().any(|l| l == "project/notes/.venv-pdf/readme.md"), "{listed}");
+        assert!(!listed.contains("test_local_llm/.venv-pdf"), "{listed}");
+        // A run workspace hides and leaves it out the same way.
+        let run = crate::engine::create(&app, 1, crate::presets::all().remove(0), "storage test".into(), None).await.unwrap();
+        fill(Path::new(&run.workspace));
+        let top = names(list(State(app.clone()), user(), Query(Location { root: "workspaces".into(), path: format!("{}/test_local_llm", run.id), directory: false })).await.unwrap().0);
+        assert_eq!(top, ["app.py"]);
+        assert!(workspace_path(&app, 1, &format!("{}/test_local_llm/.venv-pdf/pyvenv.cfg", run.id)).is_err());
+        let response = download(State(app.clone()), user(), Query(Location { root: "workspaces".into(), path: run.id.clone(), directory: false })).await.unwrap().into_response();
+        let listed = zipped(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap());
+        assert!(listed.lines().any(|l| l.ends_with("notes/.venv-pdf/readme.md")), "{listed}");
+        assert!(!listed.contains("test_local_llm/.venv-pdf"), "{listed}");
+        // A link named pyvenv.cfg does not hide its folder.
+        std::fs::create_dir_all(source.join("fake/lib")).unwrap();
+        std::os::unix::fs::symlink(source.join("test_local_llm/.venv-pdf/pyvenv.cfg"), source.join("fake/pyvenv.cfg")).unwrap();
+        assert!(names(ls("project").await.unwrap().0).contains(&"fake".to_string()));
+        assert_eq!(names(ls("project/fake").await.unwrap().0), ["lib"]);
     }
     #[test]
     fn rejects_escape_and_symlinks() {

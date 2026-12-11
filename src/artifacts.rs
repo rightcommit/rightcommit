@@ -233,12 +233,13 @@ fn working_roots(app: &App, uid: i64, run: &Run) -> Result<Vec<PathBuf>> {
     Ok(canonical)
 }
 
-/// Dependency and cache folders (node_modules, .venv…) are not run results: each run recreates
-/// them, and capturing them would store thousands of files and list them in every handoff.
+/// Dependency and cache folders (node_modules, .venv, a virtual environment with any name…) are
+/// not run results: each run recreates them, and capturing them would store thousands of files and
+/// list them in every handoff.
 /// `target` is still captured: a built program can be a result. An entry removed during the
 /// scan is left to `walk`, which ignores missing files.
 fn skipped(entry: &std::fs::DirEntry) -> bool {
-    entry.file_type().is_ok_and(|kind| crate::project_tree::dependency_dir(&entry.file_name(), kind.is_file()))
+    entry.file_type().is_ok_and(|kind| crate::project_tree::dependency_entry(&entry.path(), kind))
 }
 
 fn inventory(app: &App, uid: i64, run: &Run) -> Result<BTreeMap<String, String>> {
@@ -1215,6 +1216,29 @@ mod tests {
         let mut cache = InventoryCache::default();
         let files = inventory_cached(&app, 1, &run, &mut cache).unwrap();
         assert!(!files.keys().any(|p| p.contains("venv/") || p.contains("node_modules") || p.contains(".next")), "{files:?}");
+    }
+
+    #[test]
+    fn virtual_environments_with_any_name_are_not_captured() {
+        let (_dir, app, run, _, _) = fixture(true);
+        let root = Path::new(&run.workspace);
+        baseline(&app, 1, &run).unwrap();
+        let venv = root.join("test_local_llm/.venv-pdf");
+        crate::source_access::tests::venv(&venv);
+        std::fs::create_dir_all(venv.join("lib/python3.15/site-packages")).unwrap();
+        std::fs::write(venv.join("lib/python3.15/site-packages/x.py"), "x = 1\n").unwrap();
+        // Without pyvenv.cfg, or with a link named pyvenv.cfg, a folder is captured as content.
+        std::fs::create_dir_all(root.join("notes/.venv-pdf")).unwrap();
+        std::fs::write(root.join("notes/.venv-pdf/readme.md"), "notes\n").unwrap();
+        std::fs::create_dir_all(root.join("fake/lib")).unwrap();
+        std::fs::write(root.join("fake/lib/y.py"), "y = 1\n").unwrap();
+        std::os::unix::fs::symlink(venv.join("pyvenv.cfg"), root.join("fake/pyvenv.cfg")).unwrap();
+        snapshot(&app, 1, &run, "task", "", "").unwrap();
+        let mut paths: Vec<_> = app.store.artifacts(1, &run.id).unwrap().into_iter().map(|a| a.path).collect();
+        paths.sort();
+        assert_eq!(paths, ["main/fake/lib/y.py", "main/notes/.venv-pdf/readme.md"]);
+        let files = inventory_cached(&app, 1, &run, &mut InventoryCache::default()).unwrap();
+        assert!(!files.keys().any(|p| p.contains("test_local_llm/.venv-pdf")), "{files:?}");
     }
 
     #[test]

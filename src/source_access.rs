@@ -53,7 +53,7 @@ pub fn validate_tree(path: &Path) -> Result<()> {
         for e in std::fs::read_dir(path)? {
             let e = e?;
             // Virtual environments and node_modules always hold links; nothing follows them.
-            if crate::project_tree::dependency_dir(&e.file_name(), e.file_type()?.is_file()) {
+            if crate::project_tree::dependency_entry(&e.path(), e.file_type()?) {
                 continue;
             }
             validate_tree(&e.path())?;

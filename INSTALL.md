@@ -307,8 +307,9 @@ dependency, cache and generated build folders, at any depth: `.venv`, `venv`, `_
 `node_modules`, `bower_components`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`,
 `.angular`, `.pnpm-store`, `.nyc_output`, `.gradle`, `_build`, `.build`, `DerivedData`,
 `.dart_tool`, `.terraform`, `.stack-work`, `dist-newstyle`, `zig-cache`, `.zig-cache`, `zig-out`,
-`CMakeFiles`, `.ccls-cache`, `.cache`, `.direnv`. Each run creates its own; a file with one of
-these names is copied. A project that commits one of these folders does not find it in a copied
+`CMakeFiles`, `.ccls-cache`, `.cache`, `.direnv`. It also leaves out any Python virtual
+environment whatever its name, such as `.venv-pdf`: a folder that holds a `pyvenv.cfg` file. Each
+run creates its own; a file with one of these names is copied. A project that commits one of these folders does not find it in a copied
 workspace; with **Permanently modify source** the run works in the folder itself and keeps it.
 These folders do not count toward the copy size limit, the symbolic links inside them do not stop
 a run, and they are not shown in the Artifacts view, the workspace in Storage or the result ZIP.
@@ -317,7 +318,8 @@ does not suggest them as Source folders; downloading a `/sources` folder as ZIP 
 and keeps the folder's `.git` and `target`.
 The local commit leaves out the untracked files inside them, in a copy and in a permanent Source,
 and its confirmation does not list them: before committing, rightcommit adds the missing folder
-names to the repository's `.git/info/exclude`, keeping the lines already there. It does not change
+names, and an anchored line such as `/tools/.venv-pdf/` for each other virtual environment, to the
+repository's `.git/info/exclude`, keeping the lines already there. It does not change
 `.gitignore`, and files that Git already tracks inside these folders are still committed.
 
 To add tools, build your own image on top of rightcommit. In the rightcommit folder:

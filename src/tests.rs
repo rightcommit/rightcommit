@@ -338,6 +338,43 @@ fn source_copy_leaves_out_dependency_folders_at_any_depth() {
 }
 
 #[test]
+fn source_copy_leaves_out_virtual_environments_with_any_name() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("source");
+    std::fs::create_dir_all(source.join("test_local_llm")).unwrap();
+    std::fs::write(source.join("test_local_llm/app.py"), "print(1)\n").unwrap();
+    let venv = source.join("test_local_llm/.venv-pdf");
+    crate::source_access::tests::venv(&venv);
+    std::fs::create_dir_all(venv.join("lib/python3.15/site-packages")).unwrap();
+    std::fs::write(venv.join("lib/python3.15/site-packages/x.py"), "x = 1\n").unwrap();
+    // Not counted toward the copy limit, and its links stop neither the copy nor a permanent Source.
+    let limit = Settings::default().source_copy_limit_bytes().unwrap();
+    std::fs::File::create(venv.join("lib/huge.bin")).unwrap().set_len(limit + 1).unwrap();
+    // Without pyvenv.cfg a folder with the same name is ordinary content.
+    std::fs::create_dir_all(source.join("notes/.venv-pdf")).unwrap();
+    std::fs::write(source.join("notes/.venv-pdf/readme.md"), "notes\n").unwrap();
+    assert_eq!(agents::source_copy_size(&source, limit).unwrap(), ("print(1)\n".len() + "notes\n".len()) as u64);
+    crate::source_access::validate_tree(&source).unwrap();
+    let dest = d.path().join("dest");
+    agents::copy_source_tree(&source, &dest, limit).unwrap();
+    assert!(dest.join("test_local_llm/app.py").is_file());
+    assert!(std::fs::symlink_metadata(dest.join("test_local_llm/.venv-pdf")).is_err(), "virtual environment copied");
+    assert_eq!(std::fs::read_to_string(dest.join("notes/.venv-pdf/readme.md")).unwrap(), "notes\n");
+    // Nor is it part of the restart or test proofs.
+    let before = agents::workspace_fingerprint(&source).unwrap();
+    std::fs::write(venv.join("lib/python3.15/site-packages/x.py"), "x = 2\n").unwrap();
+    assert_eq!(agents::workspace_fingerprint(&source).unwrap(), before);
+    // A link named pyvenv.cfg does not make a folder a virtual environment: the link is refused.
+    std::fs::create_dir_all(source.join("fake/lib")).unwrap();
+    std::fs::write(source.join("fake/lib/y.py"), "y = 1\n").unwrap();
+    std::os::unix::fs::symlink(venv.join("pyvenv.cfg"), source.join("fake/pyvenv.cfg")).unwrap();
+    let error = agents::source_copy_size(&source, limit).unwrap_err().to_string();
+    assert!(error.contains("fake/pyvenv.cfg"), "{error}");
+    assert!(crate::source_access::validate_tree(&source).is_err());
+    assert!(agents::copy_tree(&source, &d.path().join("refused")).is_err());
+}
+
+#[test]
 fn ownership_walk_never_enters_links() {
     let d = tempfile::tempdir().unwrap();
     let (root, outside) = (d.path().join("workspace"), d.path().join("outside"));
