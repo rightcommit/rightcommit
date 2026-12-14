@@ -220,7 +220,7 @@ Project Manager 在你账户的文件夹中编写了 MCP 服务器并确认它�
 | [ADD-A-FRAMEWORK.md](ADD-A-FRAMEWORK.md) | 在自己的项目中使用 Spec Kit、OpenSpec 或其他框架 |
 | [ADD-OPENSPEC.md](ADD-OPENSPEC.md) | 在工作流中使用 OpenSpec |
 | [UPDATE-PI-DEFAULT-PACKAGES.md](UPDATE-PI-DEFAULT-PACKAGES.md) | 更新 rightcommit 随附的 Pi 工具（面向维护者） |
-| [配置指南](guides/README.md) | 配置访问权限并运行工作流示例，涵盖 ServiceNow（ITSM、目录请求和 Spec Kit）、Atlassian（Jira、Bitbucket 和 Confluence）、GitHub（Issue 和 CI）以及 Local CI 测试 |
+| [配置指南](guides/README.md) | 配置访问权限并运行工作流示例，涵盖 ServiceNow（ITSM、目录请求和 Spec Kit）、Atlassian（Jira、Bitbucket 和 Confluence）、GitHub（Issue 和 CI）、[Azure DevOps](guides/CONFIGURING_AZURE_DEVOPS.md)（工作项和草稿拉取请求）以及 Local CI 测试 |
 
 <a name="license"></a>
 
