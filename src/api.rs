@@ -522,13 +522,23 @@ pub(crate) fn public_settings(a: &App, u: &User, s: &Settings) -> Value {
     let home = a.data.join("users").join(u.id.to_string());
     for (rt, cfg) in &s.agents {
         v["agents"][rt]["api_key"] = json!("");
-        if let Some(agent) = v["agents"][rt].as_object_mut() {agent.remove("provider_keys");}
+        if let Some(agent) = v["agents"][rt].as_object_mut() {agent.remove("provider_keys");agent.remove("local_keys");}
         v["agents"][rt]["api_key_preview"] = json!(api_key_preview(&cfg.api_key));
         if rt == "pi" {
             // Preview per provider, so the form shows the saved/empty state as soon as the provider changes.
             v["agents"][rt]["api_key_previews"] = json!(crate::pi_providers::catalog().iter()
                 .filter_map(|p| api_key_preview(&cfg.saved_key(&p.id, &cfg.base_url)).map(|preview| (p.id.clone(), preview)))
                 .collect::<BTreeMap<_, _>>());
+            // The same for each local server. The server's own PI_LOCAL_BASE_URL is never published: its key is
+            // listed under "", the empty URL field, unless the user saved that URL.
+            let default = AgentConfig::key_endpoint("local", "");
+            let typed = cfg.provider == "local" && !cfg.base_url.trim().is_empty();
+            let mut previews = BTreeMap::new();
+            for (server, key) in cfg.local_servers() {
+                if server == default {previews.insert(String::new(), api_key_preview(key));}
+                if server != default || (typed && server == AgentConfig::key_endpoint("local", &cfg.base_url)) {previews.insert(server, api_key_preview(key));}
+            }
+            v["agents"][rt]["api_key_server_previews"] = json!(previews);
         }
         let inherited = agents::effective_agent_config(a, u.id, rt, cfg).unwrap_or_else(|_|cfg.clone());
         v["agents"][rt]["uses_admin_api_key"] = json!(u.id != 1 && !inherited.api_key.is_empty() && (cfg.api_key.is_empty() || (rt == "pi" && cfg.multi_provider)));
@@ -634,13 +644,16 @@ fn validate_settings(a: &App, uid: i64, s: &mut Settings, old: &Settings) -> any
         {
             return Err(anyhow::anyhow!("Configurazione agente non valida"));
         }
-        if rt=="pi" {anyhow::ensure!(crate::pi_providers::known(&cfg.provider),"Provider Pi non valido.");}
+        if rt=="pi" {
+            anyhow::ensure!(crate::pi_providers::known(&cfg.provider),"Provider Pi non valido.");
+            anyhow::ensure!(cfg.result_retries<=5,"Nuove richieste dell’esito: scegli un valore da 0 a 5.");
+        }
         if !cfg.multi_provider || !cfg.base_url.trim().is_empty(){crate::pi_local::validate(cfg)?;}
-        // Pi keeps one personal key per provider. Only the server moves keys between `api_key`
-        // (selected provider) and `provider_keys`; submitted `provider_keys` are ignored.
+        // Pi keeps one personal key per provider, and per server for `local`. Only the server moves keys between
+        // `api_key` (selected provider), `provider_keys` and `local_keys`; submitted values of the last two are ignored.
         let previous = old.agents.get(rt).cloned().unwrap_or_default();
         let mut stored = if rt == "pi" {previous.provider_keys.clone()} else {BTreeMap::new()};
-        if rt == "pi" && !previous.api_key.is_empty() {
+        if rt == "pi" && previous.provider != "local" && !previous.api_key.is_empty() {
             stored.insert(previous.provider.clone(), crate::model::ProviderKey {api_key: previous.api_key.clone(), base_url: AgentConfig::key_endpoint(&previous.provider, &previous.base_url)});
         }
         if cfg.api_key.is_empty() {
@@ -649,7 +662,12 @@ fn validate_settings(a: &App, uid: i64, s: &mut Settings, old: &Settings) -> any
             cfg.api_key.clear();
         }
         stored.remove(&cfg.provider);
+        stored.remove("local");
         cfg.provider_keys = stored;
+        let selected = (cfg.provider == "local").then(|| AgentConfig::key_endpoint("local", &cfg.base_url));
+        cfg.local_keys = if rt == "pi" {previous.local_servers()} else {Vec::new()}.into_iter()
+            .filter(|(server, _)| Some(server) != selected.as_ref()).take(AgentConfig::MAX_LOCAL_KEYS)
+            .map(|(server, key)| crate::model::ProviderKey {api_key: key.clone(), base_url: server}).collect();
         if rt == "claude" || (rt == "pi" && cfg.provider == "anthropic") {
             anyhow::ensure!(!cfg.api_key.starts_with("sk-ant-oat"), "Inserisci una API key Anthropic, non un token dell’abbonamento Claude.");
         }
@@ -1555,21 +1573,101 @@ mod settings_isolation_tests {
         assert_eq!(app.store.settings(1).unwrap().agents["pi"].provider_keys["openrouter"].api_key,"legacy-private-key");
         patch_pi(&app,1,json!({"provider":"openrouter"})).await;
         assert_eq!(app.store.settings(1).unwrap().agents["pi"].api_key,"legacy-private-key");
-        // Back to local with the same endpoint: the key returns. With another endpoint it is dropped.
+        // Back to local with the same endpoint: the key returns. With another endpoint it is not used, only put aside.
         let same=patch_pi(&app,1,json!({"provider":"local"})).await;
         assert_eq!(app.store.settings(1).unwrap().agents["pi"].api_key,"local-private-key");assert_eq!(same["agents"]["pi"]["api_key_preview"],"local...key");
         patch_pi(&app,1,json!({"provider":"openrouter"})).await;
         let moved=patch_pi(&app,1,json!({"provider":"local","base_url":"http://127.0.0.1:11434/v1"})).await;
         let pi=app.store.settings(1).unwrap().agents["pi"].clone();
-        assert!(pi.api_key.is_empty());assert!(!pi.provider_keys.contains_key("local"));assert!(moved["agents"]["pi"]["api_key_previews"].get("local").is_none());
+        assert!(pi.api_key.is_empty());assert!(!pi.provider_keys.contains_key("local"));assert_eq!(pi.local_keys[0].base_url,"http://127.0.0.1:1234");assert!(moved["agents"]["pi"]["api_key_previews"].get("local").is_none());
         assert_eq!(pi.provider_keys["openrouter"].api_key,"legacy-private-key");
         // A stored local key stays bound to the endpoint it was put aside with, also when the URL field is empty.
         let mut bound=AgentConfig{provider:"openrouter".into(),..Default::default()};
         bound.provider_keys.insert("local".into(),crate::model::ProviderKey{api_key:"local-private-key".into(),base_url:"http://127.0.0.1:1234/v1".into()});
         assert_eq!(bound.saved_key("local","http://127.0.0.1:1234/v1/"),"local-private-key");
+        // The path does not matter; protocol, host and port do.
+        for url in ["http://127.0.0.1:1234","http://127.0.0.1:1234/openai/v1"] {assert_eq!(bound.saved_key("local",url),"local-private-key");}
+        for url in ["https://127.0.0.1:1234/v1","http://127.0.0.1:1235/v1","http://localhost:1234/v1","http://127.0.0.1:1234.evil.test/v1","http://127.0.0.1:1234@evil.test/v1","not a url"] {assert!(bound.saved_key("local",url).is_empty(),"{url}");}
         if std::env::var("PI_LOCAL_BASE_URL").is_err() {assert!(bound.saved_key("local","").is_empty());}
         bound.provider_keys.get_mut("local").unwrap().base_url.clear();
         assert!(bound.saved_key("local","http://127.0.0.1:1234/v1").is_empty());
+    }
+    #[tokio::test]
+    async fn pi_keeps_one_key_per_local_server() {
+        let dir=tempfile::tempdir().unwrap();let app=crate::tests::app(dir.path());
+        let pi=|app:&App|app.store.settings(1).unwrap().agents["pi"].clone();
+        let previews=|v:&Value|v["agents"]["pi"]["api_key_server_previews"].clone();
+        let (a,b)=("http://127.0.0.1:1234","https://llama.example");
+        patch_pi(&app,1,json!({"provider":"local","model":"m","base_url":format!("{a}/v1"),"api_key":"server-a-private-key"})).await;
+        // Another server without a key: the first key is put aside, not used and not shown for the new server.
+        let moved=patch_pi(&app,1,json!({"base_url":format!("{b}/v1")})).await;
+        assert!(pi(&app).api_key.is_empty());assert!(moved["agents"]["pi"]["api_key_preview"].is_null());assert!(moved["agents"]["pi"]["api_key_previews"].get("local").is_none());
+        assert_eq!(previews(&moved),json!({a:"serve...key"}));
+        let env=crate::pi_providers::environment(&pi(&app),|_|None);assert!(!format!("{env:?}").contains("private-key"));
+        // Neither runs on the selected server nor on a node's own URL receive a key that was put aside.
+        for url in ["",a,b] {assert!(crate::pi_providers::effective(&app.store.settings(1).unwrap(),"","m",url).unwrap().api_key.is_empty());}
+        for url in ["https://127.0.0.1:1234","http://127.0.0.1:1235","http://localhost:1234","http://evil.test:1234"] {
+            patch_pi(&app,1,json!({"base_url":url})).await;assert!(pi(&app).api_key.is_empty(),"{url}");
+        }
+        for url in ["http://127.0.0.1:1234@evil.test","http://127.0.0.1:1234.evil.test",""] {assert!(pi(&app).saved_key("local",url).is_empty(),"{url}");}
+        // A typed key belongs to the new server only; each one returns on its own server, on any path.
+        patch_pi(&app,1,json!({"base_url":b,"api_key":"server-b-private-key"})).await;
+        let back=patch_pi(&app,1,json!({"base_url":format!("{a}/other/v1")})).await;
+        assert_eq!(pi(&app).api_key,"server-a-private-key");assert_eq!(back["agents"]["pi"]["api_key_preview"],"serve...key");assert_eq!(previews(&back),json!({a:"serve...key",b:"serve...key"}));
+        for text in [back.to_string(),settings(State(app.clone()),user()).await.unwrap().0.to_string()] {assert!(!text.contains("private-key")&&!text.contains("local_keys"));}
+        // Clients cannot write stored keys, with either save mode.
+        let revision=settings_revision(&app.store.settings(1).unwrap());
+        assert!(patch_settings(State(app.clone()),user(),Json(json!({"revision":revision,"changes":{"agents":{"pi":{"local_keys":[{"api_key":"injected","base_url":a}]}}}}))).await.is_err());
+        let mut full=back.clone();full["_revision"]=json!(revision);full["agents"]["pi"]["local_keys"]=json!([{"api_key":"injected","base_url":"http://injected.test"}]);
+        let _=save_settings(State(app.clone()),user(),Json(full)).await.unwrap();
+        assert_eq!(pi(&app).local_keys.iter().map(|k|k.api_key.as_str()).collect::<Vec<_>>(),["server-b-private-key"]);
+        // Keys put aside are redacted and checked against the other services.
+        assert_eq!(crate::agents::redact("a=server-a-private-key b=server-b-private-key",&app.store.settings(1).unwrap()),"a=[redacted] b=[redacted]");
+        let mut crossed=app.store.settings(1).unwrap();crossed.connections.entry("servicenow".into()).or_default().password="server-b-private-key".into();
+        assert!(reject_cross_service_credentials(&crossed).is_err());
+        // Other providers, and saves that do not touch Pi, keep every local key.
+        patch_pi(&app,1,json!({"provider":"openrouter","base_url":""})).await;
+        assert_eq!(pi(&app).local_keys.len(),2);assert!(pi(&app).api_key.is_empty());
+        patch_pi(&app,1,json!({"model":"other"})).await;assert_eq!(pi(&app).local_keys.len(),2);
+        patch_pi(&app,1,json!({"provider":"local","base_url":b})).await;assert_eq!(pi(&app).api_key,"server-b-private-key");
+        // Replacing or removing a key concerns only the server in the form, for good.
+        patch_pi(&app,1,json!({"base_url":a,"api_key":"server-a-new-private-key"})).await;
+        patch_pi(&app,1,json!({"base_url":b,"api_key":"__CLEAR__"})).await;
+        assert!(pi(&app).api_key.is_empty());
+        patch_pi(&app,1,json!({"base_url":a})).await;assert_eq!(pi(&app).api_key,"server-a-new-private-key");assert!(pi(&app).local_keys.is_empty());
+        patch_pi(&app,1,json!({"base_url":b})).await;assert!(pi(&app).api_key.is_empty());
+        // Only the most recently used servers are remembered.
+        for n in 0..12 {patch_pi(&app,1,json!({"base_url":format!("http://s{n}.test/v1"),"api_key":format!("bounded-key-{n}")})).await;}
+        let kept=pi(&app).local_keys;assert_eq!(kept.len(),AgentConfig::MAX_LOCAL_KEYS);assert_eq!(kept[0].base_url,"http://s10.test");assert_eq!(kept[9].base_url,"http://s1.test");
+        assert!(!std::fs::read(dir.path().join("system/nodo.sqlite")).unwrap().windows(b"bounded-key-3".len()).any(|s|s==b"bounded-key-3"));
+    }
+    #[tokio::test]
+    async fn pi_local_key_of_older_settings_joins_the_keys_per_server() {
+        let dir=tempfile::tempdir().unwrap();let app=crate::tests::app(dir.path());
+        for (bound,kept) in [("http://127.0.0.1:1234/v1",true),("http://127.0.0.1:1234",true),("",false)] {
+            let old=json!({"provider":"openrouter","model":"m","api_key":"cloud-private-key","provider_keys":{"local":{"api_key":"legacy-private-key","base_url":bound},"xai":{"api_key":"xai-private-key","base_url":""}}});
+            let mut legacy=app.store.settings(1).unwrap();legacy.agents.insert("pi".into(),serde_json::from_value(old.clone()).unwrap());
+            // Loading changes nothing, so the revision of the stored settings stays the same.
+            let loaded=serde_json::to_value(&legacy.agents["pi"]).unwrap();assert_eq!(loaded["provider_keys"],old["provider_keys"]);assert!(loaded.get("local_keys").is_none());
+            assert_eq!(legacy.agents["pi"].saved_key("local","http://127.0.0.1:1234/x"),if kept {"legacy-private-key"} else {""});
+            app.store.save_settings(1,&legacy).unwrap();
+            patch_pi(&app,1,json!({"provider":"local","base_url":"http://other.test"})).await;
+            let pi=app.store.settings(1).unwrap().agents["pi"].clone();
+            assert!(pi.api_key.is_empty());assert_eq!(pi.provider_keys.keys().collect::<Vec<_>>(),["openrouter","xai"]);assert_eq!(pi.local_keys.len(),usize::from(kept));
+            patch_pi(&app,1,json!({"base_url":"http://127.0.0.1:1234"})).await;
+            assert_eq!(app.store.settings(1).unwrap().agents["pi"].api_key,if kept {"legacy-private-key"} else {""});
+        }
+    }
+    #[tokio::test]
+    async fn pi_users_never_inherit_a_local_key_the_admin_put_aside() {
+        let dir=tempfile::tempdir().unwrap();let app=crate::tests::app(dir.path());
+        patch_pi(&app,1,json!({"provider":"local","model":"m","base_url":"http://a.test","api_key":"admin-a-private-key"})).await;
+        patch_pi(&app,1,json!({"base_url":"http://b.test","api_key":"admin-b-private-key"})).await;
+        let key=|url:&str|crate::agents::effective_agent_config(&app,2,"pi",&AgentConfig{provider:"local".into(),base_url:url.into(),..Default::default()}).unwrap().api_key;
+        assert!(key("http://a.test").is_empty());assert_eq!(key("http://b.test"),"admin-b-private-key");
+        let user=app.store.settings(2).unwrap();
+        assert_eq!(crate::agents::redact_for_user(&app,2,"admin-a-private-key",&user),"[redacted]");
+        assert_eq!(public_settings(&app,&User{id:2,email:String::new()},&user)["agents"]["pi"]["api_key_server_previews"],json!({}));
     }
     #[tokio::test]
     async fn pi_users_inherit_only_the_admins_selected_provider_key() {

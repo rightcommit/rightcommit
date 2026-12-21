@@ -150,6 +150,45 @@ fn structured_results_fail_closed() {
     assert!(agents::parse_result("{\"status\":\"approved_by_human\"}").is_err());
 }
 #[test]
+fn structured_result_survives_the_tag_quoted_in_text_and_strings() {
+    // A real Qwen answer via Pi: the summary quotes the opening tag, so the last tag is inside a string.
+    let qwen = r#"<nodo_result>{"status":"completed","summary":"Chi sono: agente di coding nel harness pi (provider local, modello qwen4-35b-a3b), binding agent-77a4e2c7, con tool read/write/edit, bash, grep/glob, todo e web fetch. Workspace: piccola libreria Rust (Cargo.toml, src/) con Spec Kit (.specify/, skill speckit-*) e orchestrazione rightcommit. Contratto del run: fase SDD documentale (documenti prima dell'implementazione), decisioni umane non inventate (chiude con needs_input se serve una scelta umana), esito finale in blocco <nodo_result>, no push/merge/deploy. Su richiesta: giro di presentazione del repo (README, src/, .specify/).","details":"","questions":[],"artifacts":[],"decision":""}</nodo_result>"#;
+    let r = agents::parse_result(qwen).unwrap();
+    assert_eq!(r.status, "completed");
+    assert!(r.summary.contains("esito finale in blocco <nodo_result>, no push"));
+    assert_eq!(r.details, "");
+    // The closing tag inside a string does not cut the object.
+    let r = agents::parse_result(r#"Done<nodo_result>{"status":"completed","summary":"ends with </nodo_result> here"}</nodo_result>"#).unwrap();
+    assert_eq!((r.summary.as_str(), r.details.as_str()), ("ends with </nodo_result> here", "Done"));
+    // The report mentions the tag: details is the text before the real block.
+    let report = "I end with the <nodo_result> block, as asked.\nAll tests pass.";
+    let r = agents::parse_result(&format!("{report}\n<nodo_result>{{\"status\":\"completed\",\"summary\":\"OK\"}}</nodo_result>\n")).unwrap();
+    assert_eq!((r.summary.as_str(), r.details.as_str()), ("OK", report));
+    // Two complete blocks: the last one wins, and the first one is part of the report.
+    let first = r#"<nodo_result>{"status":"blocked","summary":"First"}</nodo_result>"#;
+    let r = agents::parse_result(&format!("{first}\n<nodo_result>{{\"status\":\"completed\",\"summary\":\"Second\"}}</nodo_result>")).unwrap();
+    assert_eq!((r.status.as_str(), r.summary.as_str(), r.details.as_str()), ("completed", "Second", first));
+    // A quoted tag followed by JSON inside a string is not the block.
+    let r = agents::parse_result(r#"<nodo_result>{"status":"completed","summary":"I end with <nodo_result>{} as asked"}</nodo_result>"#).unwrap();
+    assert_eq!((r.status.as_str(), r.summary.as_str()), ("completed", "I end with <nodo_result>{} as asked"));
+    // A complete object without its closing tag at the end of the text is still the block.
+    assert_eq!(agents::parse_result("<nodo_result>{\"status\":\"completed\",\"summary\":\"OK\"}\n").unwrap().summary, "OK");
+    // The Project Manager's workflow written as an object instead of a string, and null fields.
+    let r = agents::parse_result(r#"<nodo_result>{"status":"completed","summary":"OK","details":{"workflow":{"name":"A"},"mcp_registration":null},"questions":null,"decision":"edit"}</nodo_result>"#).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&r.details).unwrap(), serde_json::json!({"workflow":{"name":"A"},"mcp_registration":null}));
+    assert_eq!((r.decision.as_str(), r.questions.len()), ("edit", 0));
+    // A broken last block fails: it never revives an earlier valid one.
+    for last in ["<nodo_result>not json</nodo_result>", "<nodo_result>{\"status\":</nodo_result>"] {
+        assert_eq!(agents::parse_result(&format!("{first}\n{last}")).unwrap_err().to_string(), agents::MISSING_STRUCTURED_RESULT, "{last}");
+    }
+    // Missing or unreadable blocks still fail with the structured-result error.
+    for text in ["Only prose, no block", "Mentions <nodo_result> but never writes it", "<nodo_result>{\"status\":</nodo_result>", "<nodo_result>[]</nodo_result>"] {
+        assert_eq!(agents::parse_result(text).unwrap_err().to_string(), agents::MISSING_STRUCTURED_RESULT, "{text}");
+    }
+    // A last block with an invalid status still fails closed.
+    assert!(agents::parse_result(&format!("{first}<nodo_result>{{\"status\":\"approved_by_human\"}}</nodo_result>")).is_err());
+}
+#[test]
 fn contracts_ask_for_the_result_itself_in_summary() {
     // Workflow steps: summary carries the result, details the long form, and the block stays.
     assert!(agents::CONTRACT.contains(r#""summary":"the result itself in short form","details":"the long form, or empty""#));
@@ -829,7 +868,9 @@ fn pi_resume_restores_write_shell_tools_and_keeps_session_model() {
         effort: "high".into(),
         model: "changed-preference".into(),
         codemode: false,
+        result_retries: 1,
         provider_keys: Default::default(),
+        local_keys: Default::default(),
     };
     let session = NativeSession {
         provider: String::new(), base_url: String::new(),

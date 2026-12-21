@@ -31,13 +31,14 @@ fn draft_config(mut draft: AgentConfig, saved: &AgentConfig) -> anyhow::Result<A
         "Configurazione Pi non valida."
     );
     draft.provider_keys.clear();
+    draft.local_keys.clear();
     if draft.multi_provider {
         draft.multi_provider = true;
         draft.api_key.clear();
     } else if draft.api_key == "__CLEAR__" {
         draft.api_key.clear();
     } else if draft.api_key.is_empty() {
-        // The key saved for the draft's provider (and, for local, the same endpoint) only,
+        // The key saved for the draft's provider (and, for local, the same server) only,
         // as saving this draft would restore it.
         draft.api_key = saved.saved_key(&draft.provider, &draft.base_url);
     }
@@ -190,7 +191,7 @@ pub async fn check(
         let (status, read_out, read_err) = tokio::join!(child.wait(), stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
         read_out?; read_err?;
         Ok::<_, std::io::Error>((status?, out, err))
-    }).await.map_err(|_|bad("La verifica Pi ha superato il tempo massimo. Riprova tra poco."))?
+    }).await.map_err(|_|bad(if provider == "local" {"La verifica Pi ha superato il tempo massimo. Il server potrebbe essere ancora impegnato a caricare il modello: riprova tra poco."} else {"La verifica Pi ha superato il tempo massimo. Riprova tra poco."}))?
         .map_err(|_|bad("Verifica Pi fallita. Controlla provider, modello, credenziali e disponibilità della rete."))?;
     if result.1.len() > 65536 || result.2.len() > 65536 {
         return Err(bad("Risposta di verifica Pi non valida."));
@@ -309,6 +310,20 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
                 .api_key
                 .is_empty()
         );
+        // A local draft uses the key of its own server, also when that server is not the saved one.
+        let saved = AgentConfig {
+            provider: "local".into(), base_url: "http://a.test/v1".into(), api_key: "a-key".into(),
+            local_keys: vec![crate::model::ProviderKey {api_key: "b-key".into(), base_url: "http://b.test".into()}],
+            ..Default::default()
+        };
+        draft.provider = "local".into();
+        for (url, key) in [("http://a.test", "a-key"), ("http://b.test/v1", "b-key"), ("https://b.test", ""), ("http://b.test:81", ""), ("http://c.test", "")] {
+            draft.base_url = url.into();
+            draft.api_key.clear();
+            let config = draft_config(draft.clone(), &saved).unwrap();
+            assert_eq!(config.api_key, key, "{url}");
+            assert!(config.local_keys.is_empty());
+        }
         draft.model.clear();
         assert!(draft_config(draft, &saved).is_err());
     }

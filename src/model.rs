@@ -184,16 +184,22 @@ pub struct AgentConfig {
     pub provider: String,
     /// Pi only: declare the built-in `codemode` tool in Task turns.
     pub codemode: bool,
+    /// Pi only: how many times an answer without a readable structured result is asked for it again.
+    pub result_retries: u8,
     /// Pi only: personal keys of the providers that are not selected. `api_key` belongs to `provider`.
     /// Written only by settings validation; never published and never used for runs.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_keys: BTreeMap<String, ProviderKey>,
+    /// Pi only: personal keys of the local servers that are not selected, most recently used first, under
+    /// the same rules as `provider_keys`. Older settings keep a single one in `provider_keys["local"]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub local_keys: Vec<ProviderKey>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderKey {
     pub api_key: String,
-    /// The endpoint the key was saved with: a `local` key is reused only for the same URL.
+    /// The server the key was saved with: a `local` key is reused only there. Older settings hold the full URL.
     pub base_url: String,
 }
 impl Default for AgentConfig {
@@ -206,28 +212,43 @@ impl Default for AgentConfig {
             api_key: String::new(),
             provider: "anthropic".into(),
             codemode: false,
+            result_retries: 1,
             provider_keys: BTreeMap::new(),
+            local_keys: Vec::new(),
         }
     }
 }
 impl AgentConfig {
-    /// The personal key saved for `provider`; a `local` key only for the endpoint it was saved with.
+    /// How many local servers that are not selected keep their key.
+    pub const MAX_LOCAL_KEYS: usize = 10;
+    /// The personal key saved for `provider`; a `local` key only for the server it was saved with.
     pub fn saved_key(&self, provider: &str, base_url: &str) -> String {
-        // A stored key keeps the endpoint resolved when it was put aside, so a later change of
-        // PI_LOCAL_BASE_URL cannot move it to another server.
-        let (key, bound) = if provider == self.provider {(&self.api_key, Self::key_endpoint(provider, &self.base_url))}
-            else if let Some(saved) = self.provider_keys.get(provider) {(&saved.api_key, saved.base_url.trim().trim_end_matches('/').to_string())}
-            else {return String::new()};
-        if provider != "local" || bound == Self::key_endpoint(provider, base_url) {key.clone()} else {String::new()}
+        let endpoint = Self::key_endpoint(provider, base_url);
+        if provider == self.provider && !self.api_key.is_empty() && (provider != "local" || Self::key_endpoint(provider, &self.base_url) == endpoint) {return self.api_key.clone();}
+        if provider == "local" {return self.local_servers().into_iter().find(|(server, _)| *server == endpoint).map(|(_, key)| key.clone()).unwrap_or_default();}
+        self.provider_keys.get(provider).filter(|_| provider != self.provider).map(|saved| saved.api_key.clone()).unwrap_or_default()
     }
-    /// The endpoint a key belongs to: an empty local URL means the server's `PI_LOCAL_BASE_URL`.
+    /// Every local server with a saved key, the selected one first. A key put aside keeps the server resolved
+    /// at that time, so a later change of PI_LOCAL_BASE_URL cannot move it; one without a server matches none.
+    pub fn local_servers(&self) -> Vec<(String, &String)> {
+        let mut seen = std::collections::BTreeSet::new();
+        (self.provider == "local").then(|| (Self::key_endpoint("local", &self.base_url), &self.api_key)).into_iter()
+            .chain(self.local_keys.iter().chain(self.provider_keys.get("local")).map(|saved| (Self::server(&saved.base_url), &saved.api_key)))
+            .filter(|(server, key)| !server.is_empty() && !key.is_empty() && seen.insert(server.clone())).collect()
+    }
+    /// The server a key belongs to: an empty local URL means the server's `PI_LOCAL_BASE_URL`.
     pub fn key_endpoint(provider: &str, base_url: &str) -> String {
         let url = if provider == "local" && base_url.trim().is_empty() {std::env::var("PI_LOCAL_BASE_URL").unwrap_or_default()} else {base_url.to_string()};
-        url.trim().trim_end_matches('/').to_string()
+        if provider == "local" {Self::server(&url)} else {url.trim().trim_end_matches('/').to_string()}
+    }
+    /// Protocol, host and port: another path on the same server, such as `/v1`, keeps the key.
+    fn server(url: &str) -> String {
+        let url = url.trim().trim_end_matches('/');
+        reqwest::Url::parse(url).ok().filter(|parsed| parsed.has_host()).map_or_else(|| url.to_string(), |parsed| parsed.origin().ascii_serialization())
     }
     /// Every stored personal key, selected provider or not, for redaction and credential checks.
     pub fn secrets(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.api_key).chain(self.provider_keys.values().map(|saved| &saved.api_key)).filter(|key| !key.is_empty())
+        std::iter::once(&self.api_key).chain(self.provider_keys.values().chain(&self.local_keys).map(|saved| &saved.api_key)).filter(|key| !key.is_empty())
     }
 }
 /// Zero uses the native model/provider default, except Pi's explicit token budgets.

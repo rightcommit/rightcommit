@@ -32,11 +32,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.locator('[name=key_pi]').fill('local-private-key');await check();assert.equal(requests.at(-1).auth,'Bearer local-private-key');assert.deepEqual(await read(),original);
   await page.locator('[data-action=save-settings]').click();await page.waitForFunction(()=>app.settings.agents.pi.provider==='local');settings=await read();assert(settings.agents.pi.configured);assert.equal(settings.agents.pi.base_url,endpoint+'/v1');assert.equal(settings.agents.pi.api_key,'');
   await check();assert.equal(requests.at(-1).auth,'Bearer local-private-key');
-  await url.fill(endpoint+'/other/v1');await check();assert.equal(requests.at(-1).auth,'Bearer local');
+  // Another path on the same server keeps the key; another server never receives it.
+  await url.fill(endpoint+'/other/v1');await check();assert.equal(requests.at(-1).auth,'Bearer local-private-key');assert.equal(requests.at(-1).path,'/other/v1/chat/completions');
+  await url.fill(endpoint.replace('127.0.0.1','localhost')+'/other/v1');await check();assert.equal(requests.at(-1).auth,'Bearer local');
   await page.locator('[data-action=save-settings]').click();await page.waitForFunction(()=>app.settings.agents.pi.base_url.endsWith('/other/v1'));settings=await read();assert(settings.agents.pi.configured);assert.equal(settings.agents.pi.api_key_preview,null);
   const invalid=await page.request.post(base+'/api/agents/pi/status',{headers:{'X-Nodo-Request':'1'},data:{provider:'local',model:'local-test-model',base_url:'file:///tmp/model'}});assert.equal(invalid.status(),400);
   await page.evaluate(()=>{const language=document.querySelector('[data-language]');language.value='it';language.dispatchEvent(new Event('change',{bubbles:true}))});assert.equal(await provider.locator('.caption').textContent(),'Locale / OpenAI compatibile');
   await page.setViewportSize({width:390,height:844});assert(await page.locator('#settings-form').evaluate(el=>el.scrollWidth<=el.clientWidth));await page.screenshot({path:'/tmp/pi-local-settings.png'});assert.deepEqual(errors,[]);
-  console.log('PASS: real Pi with local SSE server, draft URL/model/key, keyless endpoint, no cloud key reuse, endpoint-scoped credentials, persistence, IT/EN and invalid URL validation');
+  console.log('PASS: real Pi with local SSE server, draft URL/model/key, keyless endpoint, no cloud key reuse, server-scoped credentials, persistence, IT/EN and invalid URL validation');
  }finally{await browser?.close();server.kill('SIGINT');await new Promise(r=>server.exitCode!==null?r():server.once('exit',r));await new Promise(r=>mock.close(r));fs.rmSync(data,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exit(1)});

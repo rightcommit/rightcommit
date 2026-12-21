@@ -1071,8 +1071,8 @@ pub(crate) fn public_agent_failure(detail: &str) -> &'static str {
 }
 
 const LOCAL_TURN_TIMEOUT: &str = "Turno interrotto o scaduto; la sessione salvata resta disponibile per un riesame manuale";
-const MISSING_STRUCTURED_RESULT: &str = "Risposta agente priva del risultato strutturato rightcommit. Riprendi nella stessa sessione con Retry.";
-/// The one follow-up turn asked when an answer ends without its structured result.
+pub(crate) const MISSING_STRUCTURED_RESULT: &str = "Risposta agente priva del risultato strutturato rightcommit. Riprendi nella stessa sessione con Retry.";
+/// The follow-up turn asked when an answer ends without its structured result.
 pub(crate) const STRUCTURED_RESULT_FOLLOW_UP: &str = "Your previous answer in this conversation ended without the required <nodo_result> block. Do not do any new work, do not use tools and do not change or repeat that answer: rightcommit keeps the text you already wrote. Reply now with only the <nodo_result> block for the answer you just gave, following the format below, with every structured field that answer needs (status, decision, questions, artifacts and, where the format asks for it, details). Its summary states the result itself in short form, not a description of it.";
 
 /// An answer that ended without a readable structured result. Shown as `MISSING_STRUCTURED_RESULT`;
@@ -1269,9 +1269,9 @@ pub async fn turn(app: &App, uid: i64, run: &mut Run, request: Turn<'_>) -> Resu
     if result.as_ref().is_err_and(|error| error.is::<RetryablePiTimeout>()) {
         result = turn_once(app, uid, run, request).await;
     }
-    // An answer without its structured result gets ONE follow-up turn in the same native session,
-    // asking only for the block. The follow-up is never followed up: if it fails too, the first
-    // error stands. Attempts and rework counts are the caller's and do not change.
+    // An answer without its structured result gets follow-up turns in the same native session, asking
+    // only for the block: one, or the number set for Pi. Any other failure ends them, and when none
+    // succeeds the first error stands. Attempts and rework counts are the caller's and do not change.
     let answer = match &result {
         Err(error) => match error.downcast_ref::<MissingStructuredResult>() {
             Some(missing) => missing.0.split("<nodo_result>").next().unwrap_or_default().trim().to_owned(),
@@ -1279,8 +1279,19 @@ pub async fn turn(app: &App, uid: i64, run: &mut Run, request: Turn<'_>) -> Resu
         },
         Ok(_) => return result,
     };
-    emit(app, uid, &run.id, "activity", &run.current, &serde_json::json!({"runtime":request.runtime,"phase":"result_follow_up"}).to_string());
-    let Ok(mut out) = turn_once(app, uid, run, Turn { prompt: STRUCTURED_RESULT_FOLLOW_UP, ..request }).await else {
+    let limit = if request.runtime == "pi" {app.store.settings(uid)?.agents.get("pi").map_or(1, |pi| pi.result_retries)} else {1};
+    let mut followed = None;
+    for attempt in 1..=limit {
+        let mut notice = serde_json::json!({"runtime":request.runtime,"phase":"result_follow_up"});
+        if limit > 1 {notice["detail"] = format!("{attempt}/{limit}").into();}
+        emit(app, uid, &run.id, "activity", &run.current, &notice.to_string());
+        match turn_once(app, uid, run, Turn { prompt: STRUCTURED_RESULT_FOLLOW_UP, ..request }).await {
+            Ok(out) => {followed = Some(out); break}
+            Err(error) if error.is::<MissingStructuredResult>() => {}
+            Err(_) => break,
+        }
+    }
+    let Some(mut out) = followed else {
         return result;
     };
     Ok(if answer.is_empty() {
@@ -1302,8 +1313,8 @@ pub async fn turn(app: &App, uid: i64, run: &mut Run, request: Turn<'_>) -> Resu
 /// `-c` overrides that give Codex the run's MCP bridge. Turns run with approval policy `never`, so
 /// the bridge's tools, which carry no annotations, must be approved by the server entry itself:
 /// otherwise a sandboxed turn refuses every call ("MCP tool call requires approval, but approval
-/// policy is never"); only danger-full-access approves them. Codex knows the key since 0.122.0 and
-/// ignores unknown server keys, so it is always passed.
+/// policy is never"); only danger-full-access approves them. Codex knows the key since 0.122.0,
+/// so it is always passed.
 fn codex_mcp_overrides(exe: &str) -> Vec<String> {
     [
         ("command", serde_json::Value::from(exe).to_string()),
@@ -1838,16 +1849,38 @@ pub fn emit(app: &App, uid: i64, run: &str, kind: &str, node: &str, text: &str) 
         let _ = app.bus.send((uid, e));
     }
 }
+/// Models sometimes write `details` as the JSON object itself instead of a string that holds it,
+/// or null for an empty field: both say the same thing as the documented form.
+fn agent_result(mut value: serde_json::Value) -> Option<AgentResult> {
+    let fields = value.as_object_mut()?;
+    fields.retain(|_, field| !field.is_null());
+    if let Some(details) = fields.get_mut("details").filter(|details| details.is_object() || details.is_array()) {
+        *details = details.to_string().into();
+    }
+    serde_json::from_value(value).ok()
+}
 pub fn parse_result(text: &str) -> Result<AgentResult> {
-    let raw = text
-        .rsplit_once("<nodo_result>")
-        .and_then(|(_, s)| s.split_once("</nodo_result>").map(|(j, _)| j))
-        .unwrap_or(text);
-    let mut result: AgentResult = serde_json::from_str(raw.trim()).context(MISSING_STRUCTURED_RESULT)?;
+    // The block is an opening tag, one JSON object, then the closing tag or the end of the text, with
+    // no other opening tag after it: tags quoted in the report or inside a JSON string do not hide
+    // it, while a broken last block still fails instead of reviving an earlier one.
+    let block = text.rmatch_indices("<nodo_result>").find_map(|(at, tag)| {
+        let rest = &text[at + tag.len()..];
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+        let value = values.next()?.ok()?;
+        let after = rest[values.byte_offset()..].trim_start();
+        if !(after.is_empty() || after.starts_with("</nodo_result>")) || after.contains("<nodo_result>") {
+            return None;
+        }
+        Some((&text[..at], agent_result(value)?))
+    });
+    let (report, mut result) = match block {
+        Some((report, result)) => (Some(report), result),
+        None => (None, serde_json::from_str(text.trim()).ok().and_then(agent_result).context(MISSING_STRUCTURED_RESULT)?),
+    };
     // Only the parser can attest that it truncated the public report.
     result.details_truncated = false;
     if result.details.is_empty()
-        && let Some((report, _)) = text.rsplit_once("<nodo_result>")
+        && let Some(report) = report
     {
         let mut chars = report.trim().chars();
         result.details = chars.by_ref().take(16_000).collect();

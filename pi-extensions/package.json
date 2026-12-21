@@ -6,10 +6,10 @@
     "extensions": ["./web-fetch.ts"]
   },
   "dependencies": {
-    "@juicesharp/rpiv-todo": "2.15.0",
+    "@juicesharp/rpiv-todo": "2.16.0",
     "@mozilla/readability": "0.6.0",
     "linkedom": "0.18.15",
     "pi-web-search": "1.7.0",
-    "turndown": "7.2.4"
+    "turndown": "7.2.5"
   }
 }

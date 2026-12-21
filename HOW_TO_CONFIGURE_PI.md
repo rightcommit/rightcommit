@@ -38,9 +38,11 @@ Pi keeps one personal key per provider. **Save** stores the key for the **Pi pro
 selected at that moment and leaves the keys of the other providers untouched. When you select
 another provider, the field shows whether a key is saved for it; switching back to a provider
 uses its saved key again, with no retyping. The bin icon removes only the selected provider's
-key. A run uses only the key of the provider in effect, never the key of another provider. A
-key saved for the *Local* provider is reused only with the same server URL. A key saved by an
-earlier version belongs to the provider that was selected when you upgraded.
+key. A run uses only the key of the provider in effect, never the key of another provider. The
+*Local* provider keeps one key per server (protocol, host and port), for the selected server
+and the 10 most recently used others: a key is used only on its own server and returns when you
+go back to that URL, and the bin icon removes only the key of the server in the URL field. A key
+saved by an earlier version belongs to the provider that was selected when you upgraded.
 
 ## 2. Environment variables
 
@@ -53,8 +55,8 @@ without a personal key. Only permit users covered by the key owner's provider ag
 
 ### Complete provider variable list
 
-This list matches the pinned Pi **1.7.0** catalog and rightcommit's actual
-forwarding rules: **43 provider entries** and **76 distinct provider variables**.
+This list matches the pinned Pi **1.11.0** catalog and rightcommit's actual
+forwarding rules: **44 provider entries** and **76 distinct provider variables**.
 The source is [distribution/pi-providers.json](distribution/pi-providers.json), with the
 application's filters applied. Provider-specific variables are passed only to the selected
 Pi provider, including in Multi-provider mode and for the administrator's Project Manager,
@@ -81,6 +83,7 @@ environment-based authentication route in this version.
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
 | Fireworks | `fireworks` | `FIREWORKS_API_KEY` |
 | GitHub Copilot | `github-copilot` | `COPILOT_GITHUB_TOKEN` |
+| Google AI Ultra plan | `google-ai-ultra` | No provider environment variables declared in this version. |
 | Google Gemini | `google` | `GEMINI_API_KEY` |
 | Google Vertex AI | `google-vertex` | `GOOGLE_CLOUD_API_KEY`<br>`GOOGLE_APPLICATION_CREDENTIALS`<br>`GOOGLE_CLOUD_PROJECT`<br>`GCLOUD_PROJECT`<br>`GOOGLE_CLOUD_LOCATION` |
 | Groq | `groq` | `GROQ_API_KEY` |

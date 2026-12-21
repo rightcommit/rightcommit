@@ -8,15 +8,7 @@ all-features = true
 # Today backoff, instant, number_prefix, paste and unsafe-libyaml arrive through
 # swiftide, fastembed and lancedb.
 unmaintained = "workspace"
-ignore = [
-    # zstd 0.13.3 and zstd-safe 7.3.0 come from arrow-ipc 58, required by lancedb 0.41.0
-    # (the latest release). The fixes need zstd 0.14 / zstd-safe 8.2, which only arrow 60
-    # uses. The RAG index only decompresses data that rightcommit wrote itself.
-    # Remove these entries when lancedb moves to arrow 60.
-    { id = "RUSTSEC-2026-0391", reason = "zstd 0.13 via lancedb/arrow 58; no compatible fix yet" },
-    { id = "RUSTSEC-2026-0398", reason = "zstd-safe 7 via lancedb/arrow 58; no compatible fix yet" },
-    { id = "RUSTSEC-2026-0403", reason = "zstd 0.13 via lancedb/arrow 58; no compatible fix yet" },
-]
+ignore = []
 
 [licenses]
 allow = [

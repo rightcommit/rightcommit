@@ -3,6 +3,45 @@
 What changed in each version of rightcommit. Releases are also listed on
 [GitHub](https://github.com/rightcommit/rightcommit/releases).
 
+## [1.10.11] - 2026-12-22
+
+### Added
+
+- Personal settings → Agents → Pi: **Ask for the result again** sets how many times, from 0 to
+  5, rightcommit asks Pi for a result that is missing or not readable, in the same session and
+  without redoing the work. The default is 1, as before. It helps with local models.
+- Pi remembers a personal key for each local server, for the selected server and the 10 most
+  recently used others. Saving another server's URL no longer deletes the previous key, which
+  returns when you go back to that server.
+- Pi: the Google AI Ultra plan provider, with sign-in only and no API key.
+- A guide to [configure Azure DevOps](guides/CONFIGURING_AZURE_DEVOPS.md), by @victorhobdev (#43).
+
+### Changed
+
+- Updated agents: Codex 0.179.0, Claude Code 2.1.354 and Pi 1.11.0, with `rpiv-todo` 2.16.0 and
+  `turndown` 7.2.5. In a local installation, run `rightcommit setup` after the upgrade to
+  install them.
+- The saved key of a local Pi server now belongs to the server (protocol, host and port), not to
+  the full URL: changing the path, for example adding `/v1`, keeps it. On another server the
+  key is not sent, and the field no longer shows it as if it were in use.
+- When a step fails, the Activity log shows one Error line with the reason, without the separate
+  Status line that said only "Error".
+- When the Pi connection test of a local server times out, the message says that the server may
+  still be loading the model.
+
+### Fixed
+
+- Answers that mention `<nodo_result>` in their own text or summary no longer fail with "The
+  agent's answer has no rightcommit structured result", nor do answers, such as a workflow
+  proposed by the Project Manager, whose details are a JSON object instead of a string. The
+  Activity log shows these answers as text too.
+- The Azure DevOps fields of a Connection node are translated in the English interface.
+
+### Security
+
+- Updated `zstd` to 0.13.5 and `zstd-safe` to 7.4.1 (RUSTSEC-2026-0391, 0398 and 0403), and
+  `css-what` to 8.1.0, used by Pi's `web_fetch`.
+
 ## [1.10.10] - 2026-12-11
 
 ### Fixed

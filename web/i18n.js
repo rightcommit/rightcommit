@@ -227,6 +227,11 @@ const en={
 "Verifica Pi fallita. Controlla provider, modello, credenziali e disponibilità della rete.":"Pi connection check failed. Check the provider, model, credentials and network availability.",
 "Impossibile avviare Pi. Verifica che sia installato nell’app.":"Unable to start Pi. Check that it is installed in the app.",
 "La verifica Pi ha superato il tempo massimo. Riprova tra poco.":"The Pi connection check timed out. Try again shortly.",
+"La verifica Pi ha superato il tempo massimo. Il server potrebbe essere ancora impegnato a caricare il modello: riprova tra poco.":"The Pi connection check timed out. The server may still be loading the model: try again shortly.",
+"Nuove richieste dell’esito:":"Ask for the result again:",
+"Se la risposta di Pi non contiene un esito leggibile, rightcommit lo richiede nella stessa sessione fino a questo numero di volte, senza rifare il lavoro. Ogni richiesta consuma token. Predefinito 1; 0 le disattiva.":"When Pi’s answer has no readable result, rightcommit asks for it again in the same session up to this many times, without redoing the work. Each request uses tokens. Default 1; 0 turns this off.",
+"Nuove richieste dell’esito: scegli un valore da 0 a 5.":"Ask for the result again: choose a value from 0 to 5.",
+"Nessuna chiave salvata per questo server: ogni chiave vale solo per il server con cui è stata salvata. Inserisci la chiave di questo server, se la richiede.":"No key saved for this server: each key is used only for the server it was saved with. Enter this server’s key if it needs one.",
 "Risposta di verifica Pi non valida.":"Invalid Pi connection check response.",
 "Connessione Pi riuscita. Il modello ha risposto correttamente.":"Pi connection successful. The model responded correctly.",
 

@@ -1,5 +1,5 @@
 {
-  "version": "1.7.0",
+  "version": "1.11.0",
   "providers": [
     {
       "id": "amazon-bedrock",
@@ -129,6 +129,12 @@
       "env": [
         "GEMINI_API_KEY"
       ]
+    },
+    {
+      "id": "google-ai-ultra",
+      "label": "Google AI Ultra plan",
+      "key_env": "",
+      "env": []
     },
     {
       "id": "google-vertex",

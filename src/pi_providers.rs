@@ -102,7 +102,7 @@ pub(crate) fn effective(
         config.model.clear();
         config.base_url.clear();
     }
-    // The endpoint the saved personal key belongs to, before a node or session URL replaces it.
+    // The server the saved personal key belongs to, before a node or session URL replaces it.
     let key_endpoint = AgentConfig::key_endpoint(&config.provider, &config.base_url);
     if !base_url.is_empty() {
         config.base_url = base_url.into();
@@ -306,8 +306,8 @@ mod tests {
             },
         );
         let key = |config: &AgentConfig| environment(config, |_| None).get("PI_LOCAL_API_KEY").cloned();
-        // The saved endpoint, also when a session repeats it with a trailing slash.
-        for url in ["", "http://127.0.0.1:2222/v1", "http://127.0.0.1:2222/v1/"] {
+        // The saved endpoint, also when a session repeats it with a trailing slash or another path.
+        for url in ["", "http://127.0.0.1:2222/v1", "http://127.0.0.1:2222/v1/", "http://127.0.0.1:2222/openai/v1"] {
             let same = effective(&settings, "local", "local-model", url).unwrap();
             assert_eq!(same.api_key, "key-for-2222");
             assert_eq!(key(&same).as_deref(), Some("key-for-2222"));

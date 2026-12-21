@@ -29,6 +29,8 @@ await page.locator('[data-log-run="'+first.id+'"]').click();await page.waitForFu
 assert.equal(await page.evaluate(()=>app.run.id),second.id);assert.equal(await page.locator('[data-log-run]').count(),2);
 await page.waitForFunction(()=>app.run.status==='completed');assert.equal(await page.locator('.activity-current').count(),0);
 await page.locator('[data-log-run="'+second.id+'"]').click();const secondText=await page.locator('#activity-panel').textContent();assert(!secondText.includes('private tool output'));assert(secondText.includes('Bash'));assert(!secondText.includes('secret-activity-sentinel'));
+// A failed step shows its reason once, also when another node's event comes between; a failure without a reason keeps its state.
+assert.deepEqual(await page.evaluate(()=>{const events=[[1,'state','a','failed'],[2,'state','b','running'],[3,'error','a','reason'],[4,'state','a','starting'],[5,'state','a','failed'],[6,'error','b','other'],[7,'state','a','starting'],[8,'state','b','completed']].map(([seq,kind,node,text])=>({seq,kind,node,text})).reverse();return events.filter(newState).map(e=>e.seq)}),[8,7,6,5,4,3,2]);
 // The first event of a run is written by the server: its label and its text follow the interface language.
 const setLanguage=value=>page.evaluate(value=>{const s=document.querySelector('[data-language]');s.value=value;s.dispatchEvent(new Event('change',{bubbles:true}))},value);
 let created=await page.locator('#activity-panel .activity-event').last().innerText();assert(created.includes('Run created')&&created.includes('Sources prepared as set in each Source node')&&!/·\s*created\s/.test(created),created);
