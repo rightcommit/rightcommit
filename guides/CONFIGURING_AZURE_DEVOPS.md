@@ -8,8 +8,9 @@ sends the request.
 ## 1. Create a personal access token
 
 In Azure DevOps, open **User settings → Personal access tokens → New Token**. Select
-the organization, choose a short expiration, and grant only the scopes needed. Microsoft
-no longer accepts global PATs as of December 1, 2026:
+the organization, choose a short expiration, and grant only the scopes needed. Create
+the token for one organization: Microsoft is retiring global PATs, and existing ones stop
+working on January 27, 2027 ([announcement](https://devblogs.microsoft.com/devops/retirement-of-global-personal-access-tokens-in-azure-devops/)):
 
 | Azure DevOps scope | Needed for |
 |---|---|
@@ -29,7 +30,7 @@ Open **Personal settings → Connections → Azure DevOps** and enter:
 | Field | Value |
 |---|---|
 | **Base URL HTTPS** | `https://dev.azure.com` |
-| **Token personale** | The organization-scoped PAT |
+| **Personal token** | The organization-scoped PAT |
 
 Save the settings. The token field is write-only: leaving it blank preserves the saved
 token, while its remove control clears it. When replacing an expired or rotated PAT,
@@ -37,8 +38,8 @@ enter the new token and save.
 
 ## 3. Configure a Connection node
 
-Choose **Azure DevOps** as the provider and set **Organizzazione Azure DevOps**,
-**Progetto** and **Repository** on the node. The organization value is used to build
+Choose **Azure DevOps** as the provider and set **Azure DevOps organization**,
+**Project** and **Repository** on the node. The organization value is used to build
 `https://dev.azure.com/{organization}`; the project and repository values select the
 target. Organization, project and repository values must each be a single path
 segment containing only ASCII letters, numbers, `-`, `_` or `.`. Both source and
